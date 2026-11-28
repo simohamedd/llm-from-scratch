@@ -3,6 +3,28 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-11-28 — Prefix caching for repeated system prompts
+- `llm/prefix_cache.py`: `PrefixCache(model, max_entries=8, min_reuse=1)` — LRU store of `prompt ids → KV-cache
+  snapshot`; `lookup()` finds the longest common token prefix (capped at `len - 1` so one token is always prefilled),
+  `cut_cache()` slices K/V to it, `prefill()` runs only the suffix on top and `insert()`s the new prompt. Snapshots
+  share the K/V tensors (`KVCache.update` only reassigns), so no memory is copied and decoding can't corrupt an
+  entry. Sliding-window models reuse only whole entries (a rolling buffer can't be cut). Thread-safe;
+  `PrefixCacheStats` (lookups, hits, reused / prefilled tokens, hit rate). `stream(..., prefix_cache=pc)`;
+  server `build_app(..., prefix_cache=N)` / `--prefix-cache N` adds OpenAI-style
+  `usage.prompt_tokens_details.cached_tokens` and cache stats on `/health`. `scripts/bench_prefix_cache.py`.
+  Opt-in: default `stream()` / server unchanged. Limits: batch 1, count-based eviction, linear scan
+- `tests/test_23_prefix_cache.py` (28 tests: cached-prefill logits = full prefill and greedy output identical for
+  dense / SWA / local-global / soft-cap / QK-norm / MLA / MLA + q-rank / MoE + shared / YaRN, reuse counts, sliding
+  window whole-entry rule, stored entry intact after decoding, snapshot sharing, LRU, `min_reuse`, seeded sampling,
+  6 threads, server `cached_tokens` + `/health` + same answer as uncached); full suite: 178 passed
+- Measured (Tiny Shakespeare, vocab 512, CPU 2 threads, greedy, 16 new tokens, fastest of 3): nano (val 2.848)
+  shared 88–94-token system prompt × 16 requests: prefilled 1440 → 204 tokens (−85.8 %), TTFT 3.43 → 2.29 ms
+  (1.50×), end-to-end 1.05×; nano 4-turn chat −61.1 %, TTFT 1.40×. micro (step-200 checkpoint, val 2.888; the
+  400-step run hit the time limit) 208–214-token system prompt: 3360 → 324 (−90.4 %), **TTFT 18.77 → 5.75 ms
+  (3.26×)**, end-to-end 1.27×; 7-turn chat −78.2 %, TTFT 2.05×, 1.24×. Text identical in every case. End-to-end
+  gains are small here because 16 decode steps outweigh one prefill at this size. Doc:
+  `docs/advanced/prefix-caching.md`
+
 ## 2026-11-27 — int4 group-wise quantization (GGUF Q4_0 / Q4_1 style)
 - `llm/quantize.py`: `quantize_groups_int4()` / `dequantize_groups_int4()` (one fp16 scale per `group_size` input
   weights; Q4_0 symmetric `d = m / -8` with the signed max so the extreme lands exactly on −8, Q4_1 asymmetric

@@ -31,7 +31,7 @@ Rules for every item:
 - [x] Speculative decoding with a draft model — `llm/speculative.py` (`draft_speculative_stream`)
 - [x] Batched generation with padding + left-padded attention masks — `llm/batching.py`
 - [x] int4 group-wise quantization (GGUF Q4-style) — `llm/quantize.py` (`quantize_int4`)
-- [ ] Prefix caching in the server for repeated system prompts
+- [x] Prefix caching in the server for repeated system prompts — `llm/prefix_cache.py` (`--prefix-cache N`)
 
 ## Fine-tuning & alignment
 - [ ] GRPO reasoning on a 2-digit addition task — see `feature/grpo-reasoning`
