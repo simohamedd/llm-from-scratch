@@ -22,6 +22,9 @@ For each prompt: a `chosen` and a `rejected` answer. DPO raises
 `log π(chosen) − log π(rejected)` relative to a frozen reference model — RLHF without a reward
 model. Keep it short and gentle on small datasets: it overfits fast.
 
+When a program can check the answer (arithmetic, unit tests), you can skip both answers and rankings and
+let the model learn from its own sampled attempts: see [GRPO](advanced/grpo.md).
+
 ```bash
 python scripts/finetune.py --sft data/sft_example.jsonl --dpo data/dpo_example.jsonl --steps 200
 python scripts/chat.py --ckpt checkpoints/sft.pt --chat

@@ -3,6 +3,27 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-11-29 — GRPO: reinforcement learning with verifiable rewards (2-digit addition)
+- `llm/grpo.py`: `group_advantages()` ((r − group mean) / std; `scale=False` = Dr. GRPO), `token_logprobs()`
+  (completion tokens only), `grpo_loss()` (PPO-style clipped ratio + k3 KL to a frozen reference, always ≥ 0;
+  `loss_type` "grpo" per-sequence mean / "token" DAPO / "dr_grpo" constant normaliser; reports KL and clip
+  fraction), `grpo()` (sample G completions per prompt with `batch_generate_ids` at temperature 1, give stopped
+  completions their `<|eos|>` back, score with any `reward_fn(prompt, completion)`, `num_iterations` PPO epochs,
+  `beta=0` skips the reference). Toy task: `addition_problems()`, `addition_reward()` (exact match, parses the
+  question from the prompt), greedy `accuracy()`. `scripts/grpo_addition.py` (SFT warm-up, then SFT-only vs
+  SFT + GRPO from the same checkpoint). Opt-in: `sft()` / `dpo()` / model unchanged; works with LoRA
+- `tests/test_24_grpo.py` (10 tests: reward + problem split, advantages zero-mean / unit-std / flat group = 0 /
+  no-std, log-prob masking, first-step loss gradient = REINFORCE exactly, clipping zeroes the gradient, KL zero
+  at the reference and pulls back toward it, the three loss normalisers, GRPO raises a dense toy reward
+  0.03 → 0.6+, KL + PPO epochs, LoRA-only updates, accuracy on memorised sums); full suite: 188 passed
+- Measured (byte tokenizer, 0.77 M model from scratch, 6,000 train / 500 disjoint test sums, greedy exact match;
+  SFT warm-up 400 steps → 0.186, then 200 more steps of each arm, lr 1e-4): **SFT only 0.782, SFT + GRPO 0.516**
+  (16 prompts × 8 samples, β 0.04; sampled reward 0.17 → 0.32). 600 steps: SFT 0.896 vs GRPO 0.714. From a
+  0.744 warm-up: 0.978 vs 0.942. Variants (200 steps): β 0 0.530, Dr. GRPO 0.590, DAPO token loss 0.550, G 16
+  0.500. GRPO learns from questions + a checker alone, but with gold answers for every question SFT is
+  better per step and ~5× cheaper here; GRPO's case is tasks where only the final answer can be checked. Doc:
+  `docs/advanced/grpo.md`
+
 ## 2026-11-28 — Prefix caching for repeated system prompts
 - `llm/prefix_cache.py`: `PrefixCache(model, max_entries=8, min_reuse=1)` — LRU store of `prompt ids → KV-cache
   snapshot`; `lookup()` finds the longest common token prefix (capped at `len - 1` so one token is always prefilled),

@@ -34,7 +34,7 @@ Rules for every item:
 - [x] Prefix caching in the server for repeated system prompts — `llm/prefix_cache.py` (`--prefix-cache N`)
 
 ## Fine-tuning & alignment
-- [ ] GRPO reasoning on a 2-digit addition task — see `feature/grpo-reasoning`
+- [x] GRPO reasoning on a 2-digit addition task — `llm/grpo.py`
 - [ ] QLoRA: LoRA on top of the int8/int4 base model
 - [ ] Evaluation script: perplexity + small exact-match benchmark, results table in docs
 
