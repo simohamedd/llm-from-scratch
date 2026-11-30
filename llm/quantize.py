@@ -18,11 +18,15 @@ import torch.nn.functional as F
 class Int8Linear(nn.Module):
     def __init__(self, linear: nn.Linear):
         super().__init__()
+        self.in_features, self.out_features = linear.in_features, linear.out_features
         w = linear.weight.data.float()
         scale = w.abs().amax(dim=1, keepdim=True).clamp(min=1e-8) / 127.0
         self.register_buffer("w_int8", torch.round(w / scale).to(torch.int8))
         self.register_buffer("scale", scale)
         self.bias = linear.bias
+
+    def dequantize(self, dtype=torch.float32) -> torch.Tensor:
+        return (self.w_int8.float() * self.scale.float()).to(dtype)
 
     def forward(self, x):
         w = self.w_int8.to(x.dtype) * self.scale.to(x.dtype)
@@ -183,6 +187,9 @@ def bits_per_weight(model: nn.Module) -> float:
         elif isinstance(m, Int8Linear):
             n += m.w_int8.numel()
             tensors = (m.w_int8, m.scale)
+        elif hasattr(m, "storage_tensors"):             # e.g. NF4Linear (llm/qlora.py)
+            n += m.in_features * m.out_features
+            tensors = m.storage_tensors()
         else:
             continue
         bits += sum(t.numel() * t.element_size() * 8 for t in tensors if t is not None)

@@ -34,6 +34,6 @@ Reference result: after SFT the nano model answers *"Say hello."* with *"Hello! 
 
 ## Next steps (roadmap)
 - **GRPO** (DeepSeek-R1-style RL with verifiable rewards)
-- QLoRA (LoRA on a 4-bit base model)
+- [QLoRA](advanced/qlora.md) (LoRA on a 4-bit NF4 base model) — done: `scripts/finetune.py --qlora nf4`
 
 **Real-world equivalents:** Hugging Face PEFT & TRL, Unsloth, Axolotl.

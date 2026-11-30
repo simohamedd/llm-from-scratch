@@ -3,6 +3,30 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-11-30 — QLoRA: LoRA on a frozen 4-bit base (NF4 + double quantization)
+- `llm/qlora.py`: `NF4_CODE` (bitsandbytes table) + `nf4_codebook()` (derives it from normal quantiles with
+  `torch.special.ndtri`, matches to 1e-6), `quantize_nf4()` / `dequantize_nf4()` (blockwise absmax, nearest level
+  via `bucketize`, two codes per byte), `quantize_scales()` / `dequantize_scales()` (double quantization: centred
+  int8 scales + one fp32 scale per 256), `NF4Linear` (frozen, read-only `.weight`, `storage_tensors()`),
+  `apply_qlora(model, quant="nf4"|"int4"|"int8", targets=all 7 linears, r, alpha, block_size=64,
+  double_quant=True)` (quantizes every Linear except `lm_head` / routers, wraps targets in the existing
+  `LoRALinear`), `merge_qlora(model, requantize=None)` (exact fold into fp32, or re-quantize), `memory_report()`
+  (frozen / trainable / AdamW-state MB). `Int8Linear` gains `in_features` / `out_features` / `dequantize()`;
+  `bits_per_weight()` counts NF4 layers. `scripts/finetune.py --qlora nf4|int4|int8`,
+  `scripts/qlora_experiment.py`. Opt-in: `apply_lora` / int8 / int4 paths unchanged
+- `tests/test_25_qlora.py` (15 tests: codebook derivation, nearest-level round-trip + exact block max + exact
+  zeros + padding, NF4 lower error than uniform int4 on Gaussian weights, double-quant error bound and 4.5 →
+  < 4.2 bits/weight, NF4Linear vs fp32 + state_dict, structure + identity at init for nf4 / int4 / int8, only
+  adapters change during SFT, loss drops and tracks fp32 LoRA, exact fp32 merge + close re-quantized merge for
+  all three, memory report, bad args); full suite: 203 passed
+- Measured (nano, Tiny Shakespeare vocab 512, 400-step base val 2.885; LoRA r 8 on all linears, 200 steps,
+  identical batches; seed 0 / seed 1): fp32 LoRA 2.8506 / 2.8556 · int8 QLoRA 2.8485 / 2.8594 · Q4_0 g64
+  2.8517 / 2.8547 · NF4 2.8543 / 2.8616 · **NF4 + double quant 2.8544 / 2.8616 at 4.22 bits/weight** (NF4 alone
+  4.60). Frozen weights 3.25 → 0.69 MB. 4-bit arms land −0.001…+0.006 from fp32 LoRA, inside the ±0.011
+  seed noise: QLoRA ≈ LoRA here. NF4 has lower weight error than Q4_0 (0.0919 vs 0.0944) but no better loss.
+  fp32 merge exact; re-quantizing the merged model costs 0.007–0.010 for 4-bit. No CPU speed-up (103–117
+  ms/step for all). Doc: `docs/advanced/qlora.md`
+
 ## 2026-11-29 — GRPO: reinforcement learning with verifiable rewards (2-digit addition)
 - `llm/grpo.py`: `group_advantages()` ((r − group mean) / std; `scale=False` = Dr. GRPO), `token_logprobs()`
   (completion tokens only), `grpo_loss()` (PPO-style clipped ratio + k3 KL to a frozen reference, always ≥ 0;

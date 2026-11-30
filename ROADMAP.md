@@ -35,7 +35,7 @@ Rules for every item:
 
 ## Fine-tuning & alignment
 - [x] GRPO reasoning on a 2-digit addition task — `llm/grpo.py`
-- [ ] QLoRA: LoRA on top of the int8/int4 base model
+- [x] QLoRA: LoRA on top of the int8/int4/NF4 base model — `llm/qlora.py`
 - [ ] Evaluation script: perplexity + small exact-match benchmark, results table in docs
 
 ## Apps & tooling
