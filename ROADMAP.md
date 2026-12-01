@@ -36,7 +36,7 @@ Rules for every item:
 ## Fine-tuning & alignment
 - [x] GRPO reasoning on a 2-digit addition task — `llm/grpo.py`
 - [x] QLoRA: LoRA on top of the int8/int4/NF4 base model — `llm/qlora.py`
-- [ ] Evaluation script: perplexity + small exact-match benchmark, results table in docs
+- [x] Evaluation script: perplexity + small exact-match benchmark, results table in docs — `llm/evaluate.py`, `scripts/evaluate.py`
 
 ## Apps & tooling
 - [ ] RAG over local documents using the model's embeddings — see `feature/rag-agent`

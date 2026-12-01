@@ -3,6 +3,28 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-01 — Evaluation: strided perplexity, bits per byte, exact match and multiple choice
+- `llm/evaluate.py`: `strided_windows()` (every validation target scored exactly once, optional overlap),
+  `perplexity(model, ids, stride, tokenizer)` (batched, right-padded, returns loss / ppl / bits per token / bits
+  per byte), `exact_match()` (greedy batched decoding, `extract` + SQuAD-style `normalize_answer`, `chat=True`
+  for fine-tuned models), `last_word_tasks()` (LAMBADA-style next word of a held-out passage),
+  `option_logprobs()` + `multiple_choice()` (log-likelihood ranking, `acc` and byte-normalised `acc_norm`),
+  `cloze_tasks()` (true word vs 3 frequency-sampled distractors). `scripts/evaluate.py --ckpt a.pt b.pt` prints
+  one Markdown table. Read-only: no training code or defaults changed
+- `tests/test_26_evaluate.py` (17 tests: windows cover every target once for 5 stride/length combos, matches a
+  manual non-overlapping loss, stride 1 = brute-force full-context NLL, batch-size invariance with a short last
+  window, bits-per-byte identity + random init ≈ ln V, memorised text ppl < 1.5, normalisation / extraction,
+  task construction, exact match 100 % / 0 % on memorised text, chat mode agrees with `grpo.accuracy`, option
+  log-probs = a full forward, cloze MC 100 % on memorised text, acc_norm flips a length-biased choice); full
+  suite: 220 passed
+- Measured (nano 0.80M, Tiny Shakespeare vocab 512, full val split 60,006 tokens, stride 128, 500 items each;
+  0 / 100 / 400 / 1200 training steps): loss 6.238 / 3.914 / 2.886 / **2.694**, ppl 512.0 / 50.1 / 17.9 / 14.8,
+  bits/byte 5.00 / 3.14 / 2.32 / 2.16, last-word EM 0.0 / 1.4 / 4.2 / 5.4 %, cloze acc 27.8 / 32.4 / 44.2 /
+  53.0 %, acc_norm 28.8 / 33.2 / 51.4 / 59.4 %. Stride 64 lowers the 1200-step loss by 0.029 (2.664), stride 32
+  adds nothing. The trainer's random-window val loss on the same checkpoint varies by std 0.021 over 10 seeds
+  (2.658–2.732). Exact match is near the floor at this scale; multiple choice gives the graded signal. ~7 s per
+  checkpoint on CPU. Doc: `docs/advanced/evaluation.md`
+
 ## 2026-11-30 — QLoRA: LoRA on a frozen 4-bit base (NF4 + double quantization)
 - `llm/qlora.py`: `NF4_CODE` (bitsandbytes table) + `nf4_codebook()` (derives it from normal quantiles with
   `torch.special.ndtri`, matches to 1e-6), `quantize_nf4()` / `dequantize_nf4()` (blockwise absmax, nearest level

@@ -40,6 +40,7 @@ ecosystem and new arXiv papers, and opens a Pull Request with what changed.
 | + | [Prefix caching](docs/advanced/prefix-caching.md) | reuse the KV cache of the longest prompt prefix seen before (repeated system prompts, multi-turn history): 78–90 % fewer prefilled tokens, up to 3.3× faster time-to-first-token, identical output; `--prefix-cache N` in the server | `llm/prefix_cache.py` | `develop` |
 | + | [GRPO reasoning RL](docs/advanced/grpo.md) | sample a group per prompt, group-relative advantages, clipped ratio + k3 KL, verifiable reward (2-digit addition); DAPO / Dr. GRPO loss variants | `llm/grpo.py` | `develop` |
 | + | [QLoRA](docs/advanced/qlora.md) | LoRA on a frozen 4-bit base: NF4 quantile levels, double-quantized scales (4.2 bits / weight), adapters on all linears, exact merge; frozen weights 4.7× smaller, loss within noise of fp32 LoRA | `llm/qlora.py` | `develop` |
+| + | [Evaluation](docs/advanced/evaluation.md) | deterministic strided perplexity + bits per byte, LAMBADA-style last-word exact match, 4-way cloze multiple choice by log-likelihood (acc / acc_norm); `scripts/evaluate.py` compares checkpoints in one table | `llm/evaluate.py` | `develop` |
 
 Each `chapter/*` branch contains the project **only up to that chapter**, so you can check one
 out and build the next piece yourself, then compare with the next branch.
