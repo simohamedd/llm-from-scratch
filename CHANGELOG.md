@@ -3,6 +3,29 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-02 — RAG over local documents: own-model embeddings, BM25 and hybrid search
+- `llm/rag.py`: `chunk_text()` (line-aware packing to ≤ `chunk_tokens`, over-long lines cut into token windows,
+  optional line overlap, lossless without overlap), `load_documents()` (files / folders of .txt / .md),
+  `hidden_states(model, idx, layer)` (any block's output or the final normed states), `embed_texts()` (batched,
+  right-padded mean pooling, batch-invariant), `BM25` (Okapi, k1 1.5 / b 0.75), `reciprocal_rank_fusion()`,
+  `RAGIndex` (`add` / `add_documents` / `build` / `ranking` / `search`, methods "dense" | "bm25" | "hybrid",
+  centred cosine, `model=None` = BM25 only), `build_prompt()` (numbered context, drops the weakest chunk until it
+  fits, plain or chat template), `rag_generate()`. `scripts/rag.py` (ask questions about your docs, interactive or
+  one-shot, `--search-only`, `--no-model`), `scripts/rag_experiment.py`. Read-only: no model / training code changed
+- `tests/test_27_rag.py` (10 tests: chunk budget + lossless rebuild for 4 sizes, overlap repeats trailing lines and
+  loses nothing, over-long line split, hidden states reproduce the model's logits, embeddings batch-invariant and =
+  mean of hidden states, BM25 equals the hand formula, RRF values, exact chunk is its own top hit for dense / bm25 /
+  hybrid, centring lowers mean pairwise cosine, BM25-only index, prompt budget drops the weakest chunk, chat
+  template, `rag_generate` end to end); full suite: 230 passed
+- Measured (nano 0.80M, Tiny Shakespeare vocab 512, 400 / 1200 steps, val 2.861 / 2.728). Inverse cloze retrieval
+  (299 lines removed from 716 held-out chunks of ≤ 96 tokens): random MRR 0.010, **BM25 R@1 6.4 % / R@5 14.0 % /
+  MRR 0.107**, best dense (final normed layer) R@1 1.7–2.0 % / MRR 0.038–0.039 (earlier layers worse, centring ≈
+  no change, 1200 steps no better than 400), hybrid RRF 2.7–3.3 % / MRR 0.064–0.075 (a weak dense ranking drags
+  BM25 down). Retrieval-augmented loss on the next 48 held-out tokens with a top-1 training chunk prepended
+  (300 positions, 13,897 chunks): nano1200 none 2.6690 / random 2.6716 / BM25 2.6696 / dense 2.6751 / hybrid
+  2.6730 / true preceding text 2.6637 — no gain at this scale (nano400 the same within ±0.001). Indexing 538k
+  tokens takes ~11 s on 2 CPU cores. Doc: `docs/advanced/rag.md`
+
 ## 2026-12-01 — Evaluation: strided perplexity, bits per byte, exact match and multiple choice
 - `llm/evaluate.py`: `strided_windows()` (every validation target scored exactly once, optional overlap),
   `perplexity(model, ids, stride, tokenizer)` (batched, right-padded, returns loss / ppl / bits per token / bits

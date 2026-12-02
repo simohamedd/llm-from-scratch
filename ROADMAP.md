@@ -39,7 +39,7 @@ Rules for every item:
 - [x] Evaluation script: perplexity + small exact-match benchmark, results table in docs — `llm/evaluate.py`, `scripts/evaluate.py`
 
 ## Apps & tooling
-- [ ] RAG over local documents using the model's embeddings — see `feature/rag-agent`
+- [x] RAG over local documents using the model's embeddings — `llm/rag.py` (dense + BM25 + hybrid RRF)
 - [ ] Tool-calling agent loop over the OpenAI-compatible API
 - [ ] Export weights to `safetensors` + a Hugging Face–style `config.json`
 - [ ] Google Colab notebook that runs the whole course on a free GPU
