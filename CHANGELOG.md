@@ -3,6 +3,36 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-03 — Tool calling + agent loop over the OpenAI-compatible API
+- `llm/tools.py`: `Tool` (JSON schema inferred from the signature + docstring), `tool_schema()`, `render_tools()`
+  (compact `<tools>add(a,b) …</tools>` line), `format_tool_chat()` / `conversation_segments()` (system / user /
+  assistant + `tool_calls` / `tool` roles, Hermes / Qwen 2.5 `<tool_call>` / `<tool_response>` text tags, no new
+  special tokens), `parse_tool_calls()` (OpenAI-style `tool_calls`, malformed or unterminated calls reported, not
+  raised), `encode_conversation()` + `sft_conversations()` (multi-turn SFT, loss only on the assistant's calls and
+  answers, never on tool results), `chat_with_tools()`, `run_agent()` (call → execute → observe loop, unknown tools
+  / bad arguments / exceptions returned to the model as `error: …`, `max_turns`), `execute_call()`,
+  `http_chat_fn()` (drive any OpenAI-compatible server), calculator tools + toy task helpers
+- `llm/serve.py`: `/v1/chat/completions` accepts `tools`, `tool_choice` ("none" hides them), assistant messages with
+  `tool_calls` and `role: "tool"` messages; returns `message.tool_calls` + `finish_reason: "tool_calls"`; streaming
+  with tools sends OpenAI-style content / tool_calls / finish chunks; optional `repetition_penalty` field (default
+  1.1 as before). Requests without tools render with the original `format_chat` — unchanged
+- `llm/tokenizer.py` fix: the pre-tokenisation regex matched no branch for `_`, so underscores were silently dropped
+  (`"tool_call"` → `"toolcall"`); `_` now joins the punctuation branch. Text without `_` encodes exactly as before
+- `scripts/tool_calling_experiment.py` (direct vs tools arm, `--out` saves the tools model),
+  `scripts/agent.py` (agent loop against a running server or a hosted OpenAI-compatible API)
+- `tests/test_28_tool_calling.py` (8 tests: underscore round-trip, schema from signature, template layout + piecewise
+  encoding = whole-string encoding + only assistant tokens trained, parser incl. string arguments / broken JSON /
+  unterminated call, scripted agent loop incl. unknown tool / exceptions / `max_turns`, server wire format with a
+  forced model incl. streaming / `tool_choice="none"` / tool-message follow-ups, plain requests identical to before,
+  SFT → agent loop over HTTP end to end with local == HTTP output); full suite: 238 passed
+- Measured (byte tokenizer, fresh 0.77M nano-sized model, context 256; 9,000 train / 300 held-out 2-digit
+  add / sub / mul + 60 held-out "Repeat: word" prompts; tools arm evaluated through the HTTP server + `run_agent`).
+  Held-out arithmetic accuracy, direct vs tools: 400 steps 1.3 % vs 2.0 % (tools format already learned: 100 % call
+  rate, 0 / 60 false calls on chit-chat, but only 0.3 % exact arguments); **1500 steps 4.0 % vs 100 %** (mul 0 % vs
+  100 %, 100 % exact calls, 2.00 turns, 0 parse errors); 3000 steps 4.3 % vs 100 %. Copying random chit-chat words
+  is 0 % in both arms until 3000 steps (100 % then) — induction forms late at this size. A tools step costs ~3–4×
+  a direct step (170 vs 25 tokens). Doc: `docs/advanced/tool-calling.md`
+
 ## 2026-12-02 — RAG over local documents: own-model embeddings, BM25 and hybrid search
 - `llm/rag.py`: `chunk_text()` (line-aware packing to ≤ `chunk_tokens`, over-long lines cut into token windows,
   optional line overlap, lossless without overlap), `load_documents()` (files / folders of .txt / .md),

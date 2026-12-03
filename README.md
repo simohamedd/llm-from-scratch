@@ -20,7 +20,7 @@ ecosystem and new arXiv papers, and opens a Pull Request with what changed.
 | 4 | [Inference](docs/04-inference.md) | greedy / temperature / top-k / top-p, streaming | `llm/generate.py` | `chapter/04-inference` |
 | 5 | [Fine-tuning](docs/05-finetuning.md) | chat template, SFT, **LoRA**, **DPO** | `llm/lora.py`, `llm/finetune.py` | `chapter/05-finetuning` |
 | 6 | [Serving](docs/06-serving.md) | int8 quantization, **OpenAI-compatible API** with SSE streaming | `llm/serve.py`, `llm/quantize.py` | `chapter/06-serving` |
-| 7 | [Apps](docs/07-apps.md) | RAG, tool use, agents, MCP on top of your model | `llm/rag.py` (rest 🚧) | `chapter/07-apps` |
+| 7 | [Apps](docs/07-apps.md) | RAG, tool use, agents, MCP on top of your model | `llm/rag.py`, `llm/tools.py` (MCP 🚧) | `chapter/07-apps` |
 | + | [Mixture of Experts](docs/advanced/mixture-of-experts.md) | router, top-k experts, load-balancing loss | `llm/moe.py` | `develop` |
 | + | [Shared experts & aux-loss-free balancing](docs/advanced/deepseek-moe.md) | always-on shared experts, bias-only routing balance (DeepSeek-V3) | `llm/moe.py` | `develop` |
 | + | [QK-norm & soft-capping](docs/advanced/qk-norm-softcap.md) | RMSNorm on Q/K heads, tanh logit caps (training stability) | `llm/stability.py` | `develop` |
@@ -42,6 +42,7 @@ ecosystem and new arXiv papers, and opens a Pull Request with what changed.
 | + | [QLoRA](docs/advanced/qlora.md) | LoRA on a frozen 4-bit base: NF4 quantile levels, double-quantized scales (4.2 bits / weight), adapters on all linears, exact merge; frozen weights 4.7× smaller, loss within noise of fp32 LoRA | `llm/qlora.py` | `develop` |
 | + | [Evaluation](docs/advanced/evaluation.md) | deterministic strided perplexity + bits per byte, LAMBADA-style last-word exact match, 4-way cloze multiple choice by log-likelihood (acc / acc_norm); `scripts/evaluate.py` compares checkpoints in one table | `llm/evaluate.py` | `develop` |
 | + | [RAG over local documents](docs/advanced/rag.md) | line-aware chunking, mean-pooled hidden-state embeddings (centred cosine), BM25, hybrid RRF, prompt stuffing within the context budget; measured: BM25 beats the nano LM's own embeddings ~3× on an inverse-cloze retrieval task | `llm/rag.py` | `develop` |
+| + | [Tool calling & agent loop](docs/advanced/tool-calling.md) | OpenAI `tools` / `tool_calls` in the server, Hermes-style `<tool_call>` JSON, SFT that trains only the assistant's calls and answers, a `run_agent` loop over HTTP; measured: a 0.77M model answers 100 % of held-out 2-digit add/sub/mul via a calculator tool vs 4 % from its weights | `llm/tools.py` | `develop` |
 
 Each `chapter/*` branch contains the project **only up to that chapter**, so you can check one
 out and build the next piece yourself, then compare with the next branch.
@@ -111,7 +112,7 @@ flowchart LR
 | `chapter/01-tokenizer` … `chapter/07-apps` | step-by-step snapshots of the course |
 | `feature/grpo-reasoning` | 🚧 GRPO reinforcement learning for reasoning |
 | `feature/speculative-decoding` | proposal for draft-model speculative decoding (implemented on `develop`) |
-| `feature/rag-agent` | proposal for RAG (implemented on `develop`) + 🚧 tool-calling agent on the local API |
+| `feature/rag-agent` | proposal for RAG + tool-calling agent (both implemented on `develop`; MCP 🚧) |
 | `radar/weekly-update` | created automatically by the LLM Radar bot |
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow.
