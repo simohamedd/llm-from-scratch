@@ -202,4 +202,4 @@ it says nothing about picking among many tools or about unseen phrasings.
 - **Toolformer** (Schick et al. 2023) showed a model can learn *when* to call a calculator from
   self-labelled data; **ReAct** (Yao et al. 2022) is the think → act → observe loop.
 - **MCP** (Model Context Protocol, Anthropic 2024) standardises how tools are *served* to the loop;
-  it's the next item in this chapter.
+  built from scratch in [MCP: tools from another process](mcp.md) (`llm/mcp.py`).

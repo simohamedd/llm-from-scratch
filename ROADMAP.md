@@ -41,7 +41,7 @@ Rules for every item:
 ## Apps & tooling
 - [x] RAG over local documents using the model's embeddings — `llm/rag.py` (dense + BM25 + hybrid RRF)
 - [x] Tool-calling agent loop over the OpenAI-compatible API — `llm/tools.py` (`tools` / `tool_calls` in `llm/serve.py`, `run_agent`, SFT on tool trajectories)
-- [ ] Expose a tool as an MCP server (JSON-RPC over stdio) and call it from the agent loop (follow-up to `llm/tools.py`)
+- [x] Expose a tool as an MCP server (JSON-RPC over stdio) and call it from the agent loop (follow-up to `llm/tools.py`) — `llm/mcp.py` (`MCPServer`, `MCPClient`, `scripts/agent.py --mcp`)
 - [ ] Multi-step agent: chained tool calls + learning to recover from tool errors (follow-up to `llm/tools.py`)
 - [ ] Export weights to `safetensors` + a Hugging Face–style `config.json`
 - [ ] Google Colab notebook that runs the whole course on a free GPU

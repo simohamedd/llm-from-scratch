@@ -43,6 +43,7 @@ ecosystem and new arXiv papers, and opens a Pull Request with what changed.
 | + | [Evaluation](docs/advanced/evaluation.md) | deterministic strided perplexity + bits per byte, LAMBADA-style last-word exact match, 4-way cloze multiple choice by log-likelihood (acc / acc_norm); `scripts/evaluate.py` compares checkpoints in one table | `llm/evaluate.py` | `develop` |
 | + | [RAG over local documents](docs/advanced/rag.md) | line-aware chunking, mean-pooled hidden-state embeddings (centred cosine), BM25, hybrid RRF, prompt stuffing within the context budget; measured: BM25 beats the nano LM's own embeddings ~3× on an inverse-cloze retrieval task | `llm/rag.py` | `develop` |
 | + | [Tool calling & agent loop](docs/advanced/tool-calling.md) | OpenAI `tools` / `tool_calls` in the server, Hermes-style `<tool_call>` JSON, SFT that trains only the assistant's calls and answers, a `run_agent` loop over HTTP; measured: a 0.77M model answers 100 % of held-out 2-digit add/sub/mul via a calculator tool vs 4 % from its weights | `llm/tools.py` | `develop` |
+| + | [MCP: tools from another process](docs/advanced/mcp.md) | the Model Context Protocol from scratch: JSON-RPC 2.0 over stdio, `initialize` / `tools/list` / `tools/call`, protocol errors vs `isError` tool errors, schema-checked arguments, a client with timeouts that turns any MCP server's tools into `run_agent` tools; measured: 300/300 identical agent transcripts, ~90 µs per call vs ~65 ms per model turn | `llm/mcp.py` | `develop` |
 
 Each `chapter/*` branch contains the project **only up to that chapter**, so you can check one
 out and build the next piece yourself, then compare with the next branch.
@@ -112,7 +113,7 @@ flowchart LR
 | `chapter/01-tokenizer` … `chapter/07-apps` | step-by-step snapshots of the course |
 | `feature/grpo-reasoning` | 🚧 GRPO reinforcement learning for reasoning |
 | `feature/speculative-decoding` | proposal for draft-model speculative decoding (implemented on `develop`) |
-| `feature/rag-agent` | proposal for RAG + tool-calling agent (both implemented on `develop`; MCP 🚧) |
+| `feature/rag-agent` | proposal for RAG + tool-calling agent (RAG, tool calling and MCP all implemented on `develop`) |
 | `radar/weekly-update` | created automatically by the LLM Radar bot |
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow.

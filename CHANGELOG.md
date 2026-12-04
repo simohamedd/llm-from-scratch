@@ -3,6 +3,32 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-04 — MCP: serving tools from another process (JSON-RPC 2.0 over stdio)
+- `llm/mcp.py`: `MCPServer` (`initialize` with protocol-version negotiation, `notifications/initialized`, `ping`,
+  `tools/list`, `tools/call`; standard JSON-RPC error codes for protocol errors — parse error, invalid request /
+  batches, unknown method, unknown tool — and `isError: true` results for the model's mistakes; `check_arguments()`
+  validates required / unexpected keys and primitive types against the tool's JSON schema before running it;
+  dict results also sent as `structuredContent`; `serve()` = newline-delimited JSON on stdin / stdout, logs on
+  stderr), `MCPClient` (spawns the server, reader thread + per-request timeout, id matching, `nextCursor`
+  pagination, answers server-initiated requests with "method not found", clean shutdown by closing stdin;
+  `tools()` returns ordinary `Tool`s for `run_agent`), `mcp_tools()` (several servers, duplicate names rejected),
+  `docs_search_tool()` (BM25 over local .md / .txt via `llm/rag.py`, no checkpoint needed);
+  `python -m llm.mcp --calculator --docs docs/` is a server any MCP client can launch
+- `llm/tools.py`: `execute_call` shows an exception's `tool_message` (set by `MCPToolError`) as-is, so a remote
+  tool's error reads exactly like a local one; every other error text is unchanged
+- `scripts/agent.py --mcp CMD` (repeatable): take the agent's tools from MCP servers; `scripts/mcp_experiment.py`
+- `tests/test_29_mcp.py` (9 tests: handshake / version negotiation / list / call wire format, protocol errors vs
+  tool errors incl. bool-is-not-integer, structured content, the stdio line protocol, a real subprocess server
+  incl. clean exit, timeout on a silent server + error on a dead one, scripted agent transcript identical with
+  local and MCP tools incl. a tool exception and an unknown tool, two servers merged + name clash, docs search);
+  full suite: 247 passed
+- Measured (the 0.77M tool-calling model, retrained: 1500 steps, direct 4.0 % vs tools 100 % on 300 held-out
+  2-digit add / sub / mul, as on 12-03). In-process tools vs MCP stdio vs HTTP model + MCP tools: 100 % / 100 % /
+  100 % accuracy, **300 / 300 transcripts identical**, 73.6 / 72.9 / 164.2 ms per question. One tool call:
+  0.2 µs in-process vs **90.4 µs over MCP stdio**, against 64.6 ms for one model turn (~0.1 % overhead). No
+  accuracy change expected or seen — MCP is plumbing; it buys process separation and reuse, not quality.
+  Doc: `docs/advanced/mcp.md`
+
 ## 2026-12-03 — Tool calling + agent loop over the OpenAI-compatible API
 - `llm/tools.py`: `Tool` (JSON schema inferred from the signature + docstring), `tool_schema()`, `render_tools()`
   (compact `<tools>add(a,b) …</tools>` line), `format_tool_chat()` / `conversation_segments()` (system / user /

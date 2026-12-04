@@ -274,7 +274,9 @@ def execute_call(call: dict, tools: dict[str, Tool]) -> tuple[str, bool]:
         args = json.loads(f["arguments"]) if isinstance(f["arguments"], str) else f["arguments"]
         return _content_text(tool(**args)), True
     except Exception as e:  # noqa: BLE001 — anything the tool raises is reported back to the model
-        return f"error: {type(e).__name__}: {e}", False
+        # a remote tool (llm/mcp.py) already formatted its error: show it as-is, like a local one
+        msg = getattr(e, "tool_message", None) or f"{type(e).__name__}: {e}"
+        return f"error: {msg}", False
 
 
 def run_agent(chat_fn: Callable[[list[dict], list[dict]], dict], messages: list[dict], tools: list[Tool],
