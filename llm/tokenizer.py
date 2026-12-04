@@ -15,7 +15,9 @@ from collections import Counter
 from pathlib import Path
 
 # GPT-4-style pre-tokenisation pattern (simplified to the stdlib `re` module).
-SPLIT_PATTERN = r"""'(?:[sdmt]|ll|ve|re)| ?[^\W\d_]+| ?\d{1,3}| ?[^\s\w]+|\s+(?!\S)|\s+"""
+# `_` is a word character for `re` but not a letter or digit: `(?:[^\s\w]|_)+` keeps it with the
+# punctuation run (before, no branch matched it and "tool_call" encoded as "toolcall").
+SPLIT_PATTERN = r"""'(?:[sdmt]|ll|ve|re)| ?[^\W\d_]+| ?\d{1,3}| ?(?:[^\s\w]|_)+|\s+(?!\S)|\s+"""
 
 
 def _pair_counts(ids: list[int], counts: Counter | None = None) -> Counter:
