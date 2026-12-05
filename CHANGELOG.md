@@ -3,6 +3,33 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-05 — Multi-step agent: chained tool calls + learning to recover from tool errors
+- `llm/multistep.py`: 2-step task `(a op1 b) op2 c` (`chained_problems` / `chained_question` / `chained_answer`,
+  `chained_trajectory` — step 2 copies step 1's result into its arguments), `inject_error()` (one failure +
+  recovery inserted before a random call: environment error `ToolUnavailable` → retry the same call; invented
+  tool name / wrong argument names → corrected call; error strings produced by the real `execute_call`; the
+  mistaken call is loss-masked), `agent_dataset()` (1-step + 2-step mix, `error_frac` with kinds cycled),
+  evaluation harness `flaky_tools()` (seeded failure probability) and `corrupting_chat_fn()` (swaps the model's
+  call for a typical mistake, at most once per episode)
+- `llm/tools.py` (all opt-in, defaults unchanged): assistant messages with `"train": False` are rendered but not
+  trained; `run_agent(max_consecutive_errors=k)` gives up after k failed calls in a row; `sft_conversations` now
+  logs a warning when conversations are longer than the context (their end — the retry, the answer — was silently
+  never trained; found while building this)
+- `scripts/multistep_agent_experiment.py` (clean vs recovery arm, three eval conditions, per-error-count breakdown,
+  `--train-on-mistakes` ablation)
+- `tests/test_30_multistep_agent.py` (8 tests: chained task + template, masking keeps ids identical and drops only
+  the masked turn's labels, the three error kinds with real error text and non-mutated input, dataset mix counts,
+  seeded flaky tools + once-per-episode corruption, scripted chain with a recovered mistake + give-up guard +
+  unchanged default, SFT on injected timeouts teaches a tiny model to retry end to end, truncation warning);
+  full suite: 255 passed
+- Measured (bytes tokenizer, 0.77M model, context 512, 1500 steps, 3,000 one-step + 6,000 two-step problems, 30 %
+  with one injected error in the recovery arm; 150 held-out 2-step problems, p_fail 0.3). Clean SFT vs recovery
+  SFT: 2-step clean 100 % vs 98.0 %, **flaky tools 54.0 % vs 78.0 %**, **corrupted calls 50.7 % vs 93.3 %**;
+  episodes with exactly one error answered correctly **0/69 and 0/74 vs 38/42 and 65/74**. The recovery model
+  never saw two failures in a row and loses all 27 episodes where the retry failed again (0/27) — a clear next
+  step. An earlier run with a different batch order gave the recovery arm 100 / 82 / 100 %, so ±2–7 points is
+  noise at this size. Doc: `docs/advanced/multistep-agent.md`
+
 ## 2026-12-04 — MCP: serving tools from another process (JSON-RPC 2.0 over stdio)
 - `llm/mcp.py`: `MCPServer` (`initialize` with protocol-version negotiation, `notifications/initialized`, `ping`,
   `tools/list`, `tools/call`; standard JSON-RPC error codes for protocol errors — parse error, invalid request /

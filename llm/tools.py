@@ -129,7 +129,11 @@ def conversation_segments(messages: list[dict], tools: list[dict] | None = None,
 
     Tool results go back in a user turn (Qwen2.5 does the same) because the tokenizer has no
     `<|tool|>` token; consecutive tool messages share one user turn. Every boundary is a special
-    token, so encoding the pieces separately gives exactly the ids of the whole string."""
+    token, so encoding the pieces separately gives exactly the ids of the whole string.
+
+    An assistant message with `"train": False` is rendered as usual but marked not-trained: a
+    deliberately wrong call in an error-recovery trajectory (`llm/multistep.py`) must be *seen* in
+    the context, never *learned*."""
     head = "<|bos|>"
     if tools:
         head += render_tools(tools)
@@ -151,7 +155,7 @@ def conversation_segments(messages: list[dict], tools: list[dict] | None = None,
         elif role == "assistant":
             out = text + "".join(_call_text(c) for c in (m.get("tool_calls") or []))
             segs.append(("<|assistant|>", False))
-            segs.append((out + "<|eos|>", True))
+            segs.append((out + "<|eos|>", m.get("train", True)))
         else:
             raise ValueError(f"unknown role {role!r}")
     if add_generation_prompt:
@@ -217,7 +221,11 @@ def sft_conversations(model, tokenizer, conversations: list[dict], steps: int = 
     """SFT on [{"messages": [...], "tools": [...] (optional)}, ...] — the multi-turn sibling of `finetune.sft`."""
     model.to(device).train()
     T = model.cfg.context_length
-    rows = [encode_conversation(tokenizer, c["messages"], c.get("tools"), T) for c in conversations]
+    full = [encode_conversation(tokenizer, c["messages"], c.get("tools")) for c in conversations]
+    rows = [(ids[: T + 1], labels[: T + 1]) for ids, labels in full]
+    cut = sum(len(ids) > T + 1 for ids, _ in full)
+    if cut:   # the end of a trajectory (the retry, the final answer) silently never gets trained
+        log(f"tool-sft warning: {cut}/{len(rows)} conversations are longer than context_length={T} and truncated")
     pad = tokenizer.token_id("<|pad|>")
     opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr)
     for step in range(steps):
@@ -280,7 +288,7 @@ def execute_call(call: dict, tools: dict[str, Tool]) -> tuple[str, bool]:
 
 
 def run_agent(chat_fn: Callable[[list[dict], list[dict]], dict], messages: list[dict], tools: list[Tool],
-              max_turns: int = 4) -> AgentResult:
+              max_turns: int = 4, max_consecutive_errors: int | None = None) -> AgentResult:
     """The agent loop. `chat_fn(messages, tool_schemas) -> assistant message` is a local model
     (`lambda m, t: chat_with_tools(model, tok, m, t)`) or any OpenAI-compatible server (`http_chat_fn`).
 
@@ -289,11 +297,15 @@ def run_agent(chat_fn: Callable[[list[dict], list[dict]], dict], messages: list[
             no tool_calls?  -> msg.content is the answer, stop
             for each call: result = run it         # act
             messages += [msg, tool results]          # observe
+
+    max_consecutive_errors (opt-in): give up (answer None) once that many tool calls in a row have
+    failed — a guard against a model stuck retrying the same broken call until max_turns.
     """
     registry = {t.name: t for t in tools}
     schemas = [tool_schema(t) for t in tools]
     msgs = list(messages)
     res = AgentResult(None, msgs)
+    streak = 0
     for _ in range(max_turns):
         msg = chat_fn(msgs, schemas)
         res.turns += 1
@@ -309,6 +321,10 @@ def run_agent(chat_fn: Callable[[list[dict], list[dict]], dict], messages: list[
             res.tool_errors += not ok
             res.trace.append(f"{call['function']['name']}({call['function']['arguments']}) -> {out}")
             msgs.append({"role": "tool", "tool_call_id": call["id"], "content": out})
+            streak = 0 if ok else streak + 1
+        if max_consecutive_errors is not None and streak >= max_consecutive_errors:
+            res.trace.append(f"gave up after {streak} consecutive tool errors")
+            return res
     return res
 
 
