@@ -6,3 +6,4 @@ checkpoints/
 data/corpus.txt
 data/*.tokens.pt
 radar/CHANGES.md
+export/

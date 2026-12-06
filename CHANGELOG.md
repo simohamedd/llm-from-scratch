@@ -3,6 +3,29 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-06 — Export to safetensors + a Hugging Face-style config.json
+- `llm/export.py`: the safetensors format written and read from scratch (`save_safetensors` / `load_safetensors`:
+  u64 header length, JSON header with dtype / shape / data_offsets, 8-byte-aligned data block, `__metadata__`;
+  the reader checks offsets tile the data exactly and byte counts match shape × dtype; tensors sharing memory are
+  refused), Llama / Qwen3 parameter names (`hf_name` / `our_name`), the interleaved → rotate-half RoPE row
+  permutation of W_q / W_k (and QK-norm weights) inside each head, `hf_config()` (LlamaForCausalLM, or
+  Qwen3ForCausalLM with `qk_norm`; linear / YaRN scaling in both the transformers v4 `rope_scaling` and v5
+  `rope_parameters` spelling), `save_pretrained()` (fp32 / fp16 / bf16, tied head not stored, MTP heads dropped,
+  our exact ModelConfig in the metadata, tokenizer copied) and `load_pretrained()` (also builds the config from a
+  plain Llama / Qwen3 config.json incl. `rms_norm_eps`). MoE, MLA, soft-caps, sliding windows and static NTK raise
+  a clear error instead of writing a file transformers would run differently. No new dependency
+- `scripts/export_hf.py` (`--dtype`, `--check`: reload with our loader and — if installed, optional —
+  `transformers`, compare logits / greedy text / perplexity / load time)
+- `tests/test_31_export.py` (14 tests: file layout + alignment + corrupt-header detection, shared tensors refused,
+  byte-compatible with the reference `safetensors` library both ways, names + permutation exactness incl. RoPE
+  equivalence, bit-identical round trip for plain / QK-norm / untied / YaRN, bf16 file half the size, unsupported
+  architectures raise and MTP is dropped, config from a foreign config.json, `transformers` Llama / Qwen3 / YaRN
+  logits match to 1e-4 — the last two skip when the optional libraries are absent); full suite: 269 passed
+- Measured (nano, 0.80M params, 400 steps on Tiny Shakespeare, val ppl 17.149): fp32 export 3.22 MB, our reload
+  bit-exact, **`transformers` LlamaForCausalLM max |Δlogit| 9.5e-6, 64/64 greedy tokens identical**; fp16 / bf16
+  1.61 MB, max |Δlogit| 5.8e-3 / 4.6e-2, ppl 17.149 / 17.150, greedy still 64/64. Exporting **without** the RoPE
+  permutation loads silently but gives ppl **49.75**. Doc: `docs/advanced/safetensors-export.md`
+
 ## 2026-12-05 — Multi-step agent: chained tool calls + learning to recover from tool errors
 - `llm/multistep.py`: 2-step task `(a op1 b) op2 c` (`chained_problems` / `chained_question` / `chained_answer`,
   `chained_trajectory` — step 2 copies step 1's result into its arguments), `inject_error()` (one failure +
