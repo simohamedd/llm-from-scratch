@@ -260,8 +260,14 @@ def config_from_hf(hf: dict) -> ModelConfig:
 
 
 # ------------------------------------------------------------------ save / load a model folder
-def save_pretrained(model, out_dir: str | Path, dtype: torch.dtype = torch.float32, tokenizer=None) -> dict:
-    """Write model.safetensors + config.json (+ our tokenizer) to out_dir. Returns the config.json dict."""
+def save_pretrained(model, out_dir: str | Path, dtype: torch.dtype = torch.float32, tokenizer=None,
+                    hf_tokenizer: bool = False) -> dict:
+    """Write model.safetensors + config.json (+ our tokenizer) to out_dir. Returns the config.json dict.
+
+    hf_tokenizer=True (needs `tokenizer`) also writes tokenizer.json / tokenizer_config.json
+    (`llm/hf_tokenizer.py`) and the bos / eos / pad ids into config.json + generation_config.json,
+    so `AutoTokenizer.from_pretrained(out_dir)` and `model.generate` work on the folder.
+    """
     cfg = model.cfg
     check_exportable(cfg)
     out = Path(out_dir)
@@ -277,11 +283,20 @@ def save_pretrained(model, out_dir: str | Path, dtype: torch.dtype = torch.float
     intermediate = state["blocks.0.ffn.w_gate.weight"].shape[0] if cfg.n_experts == 0 else 0
     config = hf_config(cfg, intermediate, dtype)
     meta = {"format": "pt", "llm_from_scratch_config": json.dumps(cfg.to_dict())}
+    generation = {"do_sample": False}
+    if hf_tokenizer:
+        if tokenizer is None:
+            raise ValueError("hf_tokenizer=True needs the tokenizer")
+        from .hf_tokenizer import save_hf_tokenizer, special_token_ids
+        ids = special_token_ids(tokenizer)
+        config.update(ids)
+        generation.update(ids)
+        save_hf_tokenizer(tokenizer, out, model_max_length=cfg.context_length)
     save_safetensors(tensors, out / "model.safetensors", meta)
     (out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
-    (out / "generation_config.json").write_text(json.dumps({"do_sample": False}, indent=2) + "\n")
+    (out / "generation_config.json").write_text(json.dumps(generation, indent=2) + "\n")
     if tokenizer is not None:
-        tokenizer.save(out / "llm_tokenizer.json")   # our BPE format (not HF's tokenizer.json)
+        tokenizer.save(out / "llm_tokenizer.json")   # our own BPE format (tokenizer.json is HF's, see above)
     if cfg.mtp_depth > 0:
         print(f"note: dropped the {cfg.mtp_depth} multi-token-prediction head(s) — train-only, not needed to generate")
     return config

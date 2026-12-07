@@ -44,6 +44,6 @@ Rules for every item:
 - [x] Expose a tool as an MCP server (JSON-RPC over stdio) and call it from the agent loop (follow-up to `llm/tools.py`) — `llm/mcp.py` (`MCPServer`, `MCPClient`, `scripts/agent.py --mcp`)
 - [x] Multi-step agent: chained tool calls + learning to recover from tool errors (follow-up to `llm/tools.py`) — `llm/multistep.py` (`agent_dataset`, `inject_error`, `flaky_tools`, `corrupting_chat_fn`)
 - [x] Export weights to `safetensors` + a Hugging Face–style `config.json` — `llm/export.py` (`save_pretrained`, `load_pretrained`, `scripts/export_hf.py`)
-- [ ] Hugging Face `tokenizer.json` for our byte-level BPE so `AutoTokenizer` loads the export too (follow-up to `llm/export.py`)
+- [x] Hugging Face `tokenizer.json` for our byte-level BPE so `AutoTokenizer` loads the export too (follow-up to `llm/export.py`) — `llm/hf_tokenizer.py` (`save_hf_tokenizer`, `save_pretrained(..., hf_tokenizer=True)`, `scripts/export_hf.py --hf-tokenizer`)
 - [ ] Google Colab notebook that runs the whole course on a free GPU
 - [ ] Multilingual tokenizer experiment (Arabic / French / English compression comparison)

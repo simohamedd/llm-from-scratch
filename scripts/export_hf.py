@@ -3,10 +3,13 @@
     python scripts/train.py --preset nano --steps 400
     python scripts/export_hf.py --ckpt checkpoints/best.pt --out export/nano
     python scripts/export_hf.py --ckpt checkpoints/best.pt --out export/nano-bf16 --dtype bf16 --check
+    python scripts/export_hf.py --ckpt checkpoints/best.pt --out export/nano --hf-tokenizer --check
 
 --check reloads the folder (our loader, and `transformers` if it is installed — it is *not* a
 requirement of this course) and reports logit differences, greedy-decoding agreement, validation
 perplexity, file sizes and load times. See docs/advanced/safetensors-export.md.
+--hf-tokenizer also writes tokenizer.json (docs/advanced/hf-tokenizer.md); --check then compares
+`AutoTokenizer` with our encoder on the validation text and runs `model.generate` end to end.
 """
 import argparse
 import json
@@ -35,6 +38,34 @@ def greedy(forward, ids: list[int], n: int) -> list[int]:
     return seq[0, len(ids):].tolist()
 
 
+def check_auto_tokenizer(out: Path, tok, hf_model, a, res: dict) -> None:
+    """AutoTokenizer vs our encoder on the validation text, then text in -> text out with transformers only."""
+    from transformers import AutoTokenizer
+    t0 = time.perf_counter()
+    hf_tok = AutoTokenizer.from_pretrained(out)
+    res["auto_tokenizer_load_ms"] = (time.perf_counter() - t0) * 1e3
+    res["auto_tokenizer_class"] = type(hf_tok).__name__
+    if Path(a.data).exists():
+        text = Path(a.data).read_text(encoding="utf-8")
+        val = text[int(0.9 * len(text)):]
+        lines = [line for line in val.split("\n") if line]
+        t0 = time.perf_counter()
+        ours = tok.encode(val)
+        t1 = time.perf_counter()
+        theirs = hf_tok(val)["input_ids"]
+        t2 = time.perf_counter()
+        res["val_tokens"] = len(ours)
+        res["val_ids_identical"] = ours == theirs
+        res["val_lines_identical"] = f"{sum(tok.encode(x) == hf_tok(x)['input_ids'] for x in lines)}/{len(lines)}"
+        res["encode_ms_ours"] = (t1 - t0) * 1e3
+        res["encode_ms_hf"] = (t2 - t1) * 1e3
+        res["decode_identical"] = hf_tok.decode(theirs) == tok.decode(ours)
+    enc = hf_tok(a.prompt, return_tensors="pt")
+    with torch.no_grad():
+        gen = hf_model.generate(**enc, max_new_tokens=64, do_sample=False)
+    res["hf_generate_text"] = hf_tok.decode(gen[0], skip_special_tokens=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", default="checkpoints/best.pt")
@@ -45,11 +76,12 @@ def main():
     ap.add_argument("--data", default="data/corpus.txt", help="for --check: validation perplexity")
     ap.add_argument("--prompt", default="ROMEO:")
     ap.add_argument("--json", help="write the --check results to this file")
+    ap.add_argument("--hf-tokenizer", action="store_true", help="also write a Hugging Face tokenizer.json")
     a = ap.parse_args()
 
     model = load_checkpoint(a.ckpt).eval()
     tok = BPETokenizer.load(a.tokenizer) if Path(a.tokenizer).exists() else None
-    config = save_pretrained(model, a.out, dtype=DTYPES[a.dtype], tokenizer=tok)
+    config = save_pretrained(model, a.out, dtype=DTYPES[a.dtype], tokenizer=tok, hf_tokenizer=a.hf_tokenizer and tok is not None)
     out = Path(a.out)
     st_mb = (out / "model.safetensors").stat().st_size / 1e6
     print(f"wrote {out}/model.safetensors ({st_mb:.2f} MB, {a.dtype}) + config.json "
@@ -90,6 +122,8 @@ def main():
         res["hf_greedy_agree"] = sum(p == q for p, q in zip(ref_tokens, hf_tokens))
         if tok:
             res["hf_sample"] = tok.decode(hf_tokens)
+        if tok and (out / "tokenizer.json").exists():
+            check_auto_tokenizer(out, tok, hf, a, res)
     for k, v in res.items():
         print(f"{k:>22}: {v:.6g}" if isinstance(v, float) else f"{k:>22}: {v!r}")
     if a.json:

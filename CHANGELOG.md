@@ -3,6 +3,32 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-07 — Hugging Face `tokenizer.json` for our byte-level BPE (`AutoTokenizer` loads the export)
+- `llm/hf_tokenizer.py`: our BPE written as a `tokenizers` pipeline from scratch — GPT-2 `bytes_to_unicode`
+  (bijective byte → printable map), vocab + merges in rank order, special tokens as `added_tokens`,
+  `Split` (Isolated) + `ByteLevel(use_regex=False)` pre-tokenizer, `ByteLevel` decoder, `ignore_merges: false`;
+  `hf_split_pattern()` rewrites `SPLIT_PATTERN` for Oniguruma with classes equal to Python's by construction
+  (`[^\W\d_]` → `[\p{L}\p{Nl}\p{No}]`, `\d` → `\p{Nd}`, `\s` → the explicit 29 code points Python calls
+  whitespace); duplicate byte strings are detected and warned about; `tokenizer_config.json` with bos / eos / pad,
+  `model_max_length` and a Jinja `chat_template` identical to `format_chat`; `load_hf_tokenizer()` reads the file
+  back into a `BPETokenizer` (classic `"a b"` and `["a", "b"]` merge spellings). No new dependency
+- `llm/export.py`: `save_pretrained(..., hf_tokenizer=True)` (opt-in, default output unchanged) also writes the
+  tokenizer files and `bos/eos/pad_token_id` into `config.json` + `generation_config.json`;
+  `scripts/export_hf.py --hf-tokenizer` (`--check` compares `AutoTokenizer` with our encoder and runs
+  `transformers`' `generate` end to end)
+- `tests/test_32_hf_tokenizer.py` (9 tests: byte map, whitespace class == `str.isspace` on every code point,
+  file structure + round trip, duplicate warning, `tokenizers` ids + decode identical on tricky strings and a
+  tokenizer trained on Arabic / `½²` / NFD text, the naive pasted regex shown wrong, split identical to `re` on
+  every assigned BMP code point, `AutoTokenizer` + `apply_chat_template` + `generate` identical to ours — the
+  `tokenizers` / `transformers` tests skip when those optional libraries are absent); full suite: 278 passed
+- Measured (nano, 0.80M params, 400 steps on Tiny Shakespeare, val ppl 18.34, vocab 512): `AutoTokenizer`
+  (`TokenizersBackend`, transformers 5.27) ids **identical on all 61,975 validation tokens** and 3,536 / 3,536
+  lines, decode identical, `transformers`-only greedy `generate` 64/64 tokens identical to ours (max |Δlogit|
+  8.6e-6); encode 91 ms ours vs 49 ms Rust. Split check over every code point: our regex pasted unchanged differs
+  on 7,941 (3,508 assigned: combining marks, `½²³`, `‿`, U+001C–1F), `hf_split_pattern()` on 0 assigned ones
+  (the 4,382 left are unassigned in Python 3.13's Unicode 15.1). On English the naive copy gives 0 wrong ids, on
+  diacritised Arabic words 2/8 and on `½ ² ³` words 3/10 — the translated one 0. Doc: `docs/advanced/hf-tokenizer.md`
+
 ## 2026-12-06 — Export to safetensors + a Hugging Face-style config.json
 - `llm/export.py`: the safetensors format written and read from scratch (`save_safetensors` / `load_safetensors`:
   u64 header length, JSON header with dtype / shape / data_offsets, 8-byte-aligned data block, `__metadata__`;

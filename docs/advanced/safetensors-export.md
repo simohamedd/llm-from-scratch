@@ -14,7 +14,8 @@ export/nano/
   model.safetensors        raw tensors + a JSON index, nothing executable
   config.json              architecture under standard names (hidden_size, num_key_value_heads, ...)
   generation_config.json   default decoding settings
-  llm_tokenizer.json       our BPE tokenizer (its own format — see Exercises)
+  llm_tokenizer.json       our BPE tokenizer (its own format)
+  tokenizer.json, tokenizer_config.json   with --hf-tokenizer: for AutoTokenizer (see hf-tokenizer.md)
 ```
 
 Any tool that understands the Llama architecture can then run our model without our code.
@@ -123,8 +124,8 @@ CPU. Logit differences are the max |Δ| over 4 × 128 random tokens; greedy = 64
   only shows on multi-GB files.
 
 ## Exercises
-1. Write HF's `tokenizer.json` for our byte-level BPE (a `BPE` model with the GPT-2 byte-to-unicode
-   mapping, the vocabulary, the merges list and the special tokens) so `AutoTokenizer` works too.
+1. ~~Write HF's `tokenizer.json` for our byte-level BPE so `AutoTokenizer` works too.~~ Done in
+   [`llm/hf_tokenizer.py`](../../llm/hf_tokenizer.py) — see [hf-tokenizer.md](hf-tokenizer.md).
 2. Shard large models: split tensors across `model-00001-of-0000N.safetensors` files of ≤ N MB and
    write `model.safetensors.index.json` (`{"weight_map": {name: file}}`). Load it back.
 3. Make `load_safetensors` lazy: `mmap` the file and only build a tensor when it is first accessed.
