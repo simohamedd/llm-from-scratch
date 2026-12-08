@@ -26,6 +26,7 @@ def main():
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--lr", type=float, default=3e-3)
     ap.add_argument("--compile", action="store_true")
+    ap.add_argument("--out-dir", default="checkpoints", help="where best.pt / last.pt are written")
     ap.add_argument("--optimizer", default="adamw", choices=["adamw", "muon"],
                     help="muon = Muon on hidden matrices + AdamW on the rest (see docs/advanced/muon.md)")
     ap.add_argument("--schedule", default="cosine", choices=["cosine", "wsd"],
@@ -77,7 +78,7 @@ def main():
     model = GPT(cfg)
     tc = TrainConfig(max_steps=a.steps, batch_size=a.batch_size, lr=a.lr, compile=a.compile, optimizer=a.optimizer,
                      schedule=a.schedule, decay_frac=a.decay_frac, decay_shape=a.decay_shape, min_lr_ratio=a.min_lr_ratio,
-                     eval_every=max(50, a.steps // 10), warmup_steps=min(100, a.steps // 10))
+                     eval_every=max(50, a.steps // 10), warmup_steps=min(100, a.steps // 10), out_dir=a.out_dir)
     model = train(model, ds, tc, device=env.device if env.enabled else None)
     if env.enabled:
         cleanup_distributed()

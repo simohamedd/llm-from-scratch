@@ -45,5 +45,5 @@ Rules for every item:
 - [x] Multi-step agent: chained tool calls + learning to recover from tool errors (follow-up to `llm/tools.py`) — `llm/multistep.py` (`agent_dataset`, `inject_error`, `flaky_tools`, `corrupting_chat_fn`)
 - [x] Export weights to `safetensors` + a Hugging Face–style `config.json` — `llm/export.py` (`save_pretrained`, `load_pretrained`, `scripts/export_hf.py`)
 - [x] Hugging Face `tokenizer.json` for our byte-level BPE so `AutoTokenizer` loads the export too (follow-up to `llm/export.py`) — `llm/hf_tokenizer.py` (`save_hf_tokenizer`, `save_pretrained(..., hf_tokenizer=True)`, `scripts/export_hf.py --hf-tokenizer`)
-- [ ] Google Colab notebook that runs the whole course on a free GPU
+- [x] Google Colab notebook that runs the whole course on a free GPU — `notebooks/colab_course.ipynb` (+ `scripts/run_notebook.py`, a headless runner the tests use to execute it end to end)
 - [ ] Multilingual tokenizer experiment (Arabic / French / English compression comparison)

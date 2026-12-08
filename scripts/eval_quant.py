@@ -78,7 +78,7 @@ def weight_error(base, quant) -> float:
         q = qmods.get(name)
         if isinstance(mod, torch.nn.Linear) and q is not None and not isinstance(q, torch.nn.Linear):
             w = mod.weight.float()
-            w_hat = q.weight if hasattr(q, "dequantize") else q.w_int8.float() * q.scale
+            w_hat = q.dequantize()          # Int8Linear and Int4Linear both reconstruct W
             num += (w - w_hat).pow(2).sum().item()
             den += w.pow(2).sum().item()
     return math.sqrt(num / den) if den else 0.0

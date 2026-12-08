@@ -3,6 +3,30 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-08 — The whole course in one Google Colab notebook (+ a headless notebook runner)
+- `notebooks/colab_course.ipynb` (17 code cells): clone + install, then every chapter end to end — BPE on Tiny
+  Shakespeare, model + cached-vs-full check, pre-training, greedy / top-p / top-k sampling, LoRA-SFT + DPO, int8 /
+  int4 table, `llm.serve` on a free port called over HTTP (plain + SSE streaming), BM25 RAG over the course docs,
+  the calculator tool-calling experiment, evaluation + safetensors / `tokenizer.json` export with `--check`, an
+  advanced-flag experiment (`FLAGS = "--qk-norm --optimizer muon"` vs a same-length baseline), zip + download.
+  GPU → `micro` preset / 3,000 steps; CPU → `nano` / 600 steps; `COURSE_QUICK=1` → ~1 min smoke run.
+  Open-in-Colab badge in README
+- `scripts/run_notebook.py`: runs any notebook top to bottom without Jupyter — code cells `exec`'d in one shared
+  namespace, `!cmd` (with IPython `{expr}` expansion and `\` continuations), `%cd`, `%pip` translated, cwd on
+  `sys.path` like a kernel, stops on the first failing cell, per-cell timings (`--json`). Standard library only
+- `scripts/train.py --out-dir` (default `checkpoints`, unchanged behaviour) so two runs keep separate `best.pt`
+- fix: `scripts/eval_quant.py` crashed on its int8 row since QLoRA gave `Int8Linear` a `dequantize()` (the script
+  then read a missing `.weight`); now uses `dequantize()` for int8 and int4 — found by running the notebook
+- `tests/test_33_colab_notebook.py` (6 tests: nbformat structure / clean outputs / every cell parses, every
+  `!python` command uses an existing script and only flags it declares + every `{VAR}` is configured, magic
+  translation, runner namespace + stop-on-error, `eval_quant.weight_error` int8 < int4 regression, **the notebook
+  runs end to end** in quick mode on a repo copy with no network, 43 s); full suite: 276 passed, 8 skipped
+- Measured (full CPU run, 2 cores, no GPU available here): **all 17 cells in 501 s**. Pre-training nano 600 steps
+  131 s, val ppl 511 → 15.2; SFT answers `"Say hello."` correctly but base ppl 15.3 → 94.4 (forgetting); int8 ppl =
+  fp32 at 1.06 vs 3.25 MB; tool calling at 600 steps 3.3 % → 43.3 % (mul still 0 %; 100 % needs the chapter's
+  1,500 steps); section 9 QK-norm + Muon **ppl 16.72 vs 19.19** at 300 steps. GPU timings not measured; a 150-step
+  CPU run of `micro` trains smoothly (ppl 1063 → 42.7). Doc: `docs/advanced/colab.md`
+
 ## 2026-12-07 — Hugging Face `tokenizer.json` for our byte-level BPE (`AutoTokenizer` loads the export)
 - `llm/hf_tokenizer.py`: our BPE written as a `tokenizers` pipeline from scratch — GPT-2 `bytes_to_unicode`
   (bijective byte → printable map), vocab + merges in rank order, special tokens as `added_tokens`,

@@ -4,6 +4,8 @@
 LoRA fine-tuning, DPO alignment, quantization and an OpenAI-compatible API — in ~1,000 lines of
 readable PyTorch. Then use it like any other LLM.**
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/simohamedd/llm-from-scratch/blob/main/notebooks/colab_course.ipynb) — run the whole course on a free GPU, no install.
+
 The repo keeps itself current: a weekly **LLM Radar** bot tracks new releases across the LLM
 ecosystem and new arXiv papers, and opens a Pull Request with what changed.
 → see [`docs/LLM_RADAR.md`](docs/LLM_RADAR.md)
@@ -47,11 +49,15 @@ ecosystem and new arXiv papers, and opens a Pull Request with what changed.
 | + | [Multi-step agent & error recovery](docs/advanced/multistep-agent.md) | chained tool calls (step 2 uses step 1's result), SFT with injected tool failures (timeouts, wrong tool name, wrong arguments) where the mistaken call is loss-masked and only the recovery is trained, a seeded flaky-tool / corrupted-call harness; measured: recovery from one error 0 % → 88–90 %, 2-step accuracy under flaky tools 54 % → 78 % | `llm/multistep.py` | `develop` |
 | + | [safetensors + Hugging Face export](docs/advanced/safetensors-export.md) | the safetensors file format written and read from scratch, Llama / Qwen3 parameter names, the interleaved → rotate-half RoPE row permutation, `config.json` (incl. YaRN), fp16 / bf16 export; measured: `transformers` reproduces our logits to 1e-5 with identical greedy text, bf16 halves the file at +0.001 ppl, skipping the permutation silently gives ppl 17 → 50 | `llm/export.py` | `develop` |
 | + | [Hugging Face `tokenizer.json`](docs/advanced/hf-tokenizer.md) | our byte-level BPE as a `tokenizers` pipeline: GPT-2 byte→printable map, rank-ordered merges, special tokens as `added_tokens`, the split regex translated from Python `re` to Oniguruma class by class, a Jinja chat template; measured: `AutoTokenizer` gives identical ids on all 61,975 validation tokens and `transformers` alone reproduces our greedy text; a naively pasted regex splits 3,508 assigned code points differently (wrong ids on Arabic with harakat) | `llm/hf_tokenizer.py` | `develop` |
+| + | [Whole course on Colab](docs/advanced/colab.md) | one notebook that runs every chapter end to end on a free T4 (falls back to a CPU-sized run): tokenizer → pre-training → sampling → LoRA-SFT + DPO → quantization → OpenAI-compatible server → RAG + tool calling → evaluation → HF export → an advanced-flag experiment; `scripts/run_notebook.py` executes any notebook headlessly (`!` / `%cd` / `%pip`), so a test runs it end to end on every commit | `notebooks/colab_course.ipynb`, `scripts/run_notebook.py` | `develop` |
 
 Each `chapter/*` branch contains the project **only up to that chapter**, so you can check one
 out and build the next piece yourself, then compare with the next branch.
 
 ## ⚡ Quick start (≈5 minutes on a laptop CPU)
+
+No local setup? Open [`notebooks/colab_course.ipynb`](notebooks/colab_course.ipynb) in Colab
+(badge above) and *Run all* — it runs every step below and the later chapters too.
 
 ```bash
 git clone https://github.com/<you>/llm-from-scratch && cd llm-from-scratch
