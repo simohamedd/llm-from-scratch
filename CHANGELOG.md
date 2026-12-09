@@ -3,6 +3,29 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-09 — Multilingual tokenizer experiment: English / French / Arabic on parallel text
+- `llm/multilingual.py`: `train_bpe` — the same merges as `BPETokenizer.train` (identical order and tie-breaking,
+  checked by the tests) but counting each distinct chunk once × frequency and re-counting only the chunks that
+  contain the merged pair: **0.21 s vs 21.0 s** on 100k chars / vocab 1,024; `mix_weights` / `temperature_mix`
+  (XLM-R / mT5 language sampling p ∝ n^α, small languages up-sampled); `compression_stats` (bytes / chars per
+  token, tokens per word), `parity` (tokens relative to English on parallel text), `count_tokens` (chunk-cached),
+  `script_of` / `vocab_by_script` (learned tokens per writing system); `parse_bible_xml` + `parallel_split` for the
+  verse-aligned Bible corpus (Christodoulopoulos & Steedman 2015). No new dependency
+- `scripts/multilingual_tokenizer.py`: downloads en / fr / ar once to `data/bible/` (git-ignored), holds out every
+  10th verse (3,111 parallel verses), runs raw-UTF-8 / monolingual-vs-shared / imbalanced-mix-with-α experiments,
+  `--lm-steps N` trains the nano model per tokenizer and compares bits per byte, `--json`
+- `tests/test_34_multilingual_tokenizer.py` (7 tests: merges + vocab + encodings identical to the reference trainer,
+  save / load, chunk-cached counts = `encode`, unseen script = raw bytes and parity, α weights + up-sampling,
+  script classification, XML parsing + aligned split); full suite: 283 passed, 8 skipped
+- Measured (held-out parallel verses): raw UTF-8 costs the same per verse (en 132.8 / fr 135.3 / ar 135.9 bytes —
+  Arabic is 1.81 bytes/char but 75 vs 133 chars). An English-only tokenizer leaves Arabic at raw bytes at every
+  vocab (135.9 tokens / verse): **ar parity 2.41 → 3.94** as the vocab grows 512 → 4,096, fr 1.60 → 2.02. A shared
+  equal-mix tokenizer at 2,048: en 45.7 (+20 % vs en-only), fr parity 1.13, **ar 0.74**. Imbalanced data
+  (100 : 20 : 5): α = 1 gives Arabic 107 of 1,787 learned tokens and 50.2 tokens / verse, α = 0.3 gives 463 and
+  37.1 (−26 %) for +9 % on English. nano LM (0.87M, vocab 1,024, 400 steps on 1.5M chars of en + fr + ar):
+  shared tokenizer lower bits per byte on all three — en 2.199 → 2.020, fr 2.546 → 2.162, ar 1.921 → 1.694
+  (one seed; it reads ~2× more text per step). Doc: `docs/advanced/multilingual-tokenizer.md`
+
 ## 2026-12-08 — The whole course in one Google Colab notebook (+ a headless notebook runner)
 - `notebooks/colab_course.ipynb` (17 code cells): clone + install, then every chapter end to end — BPE on Tiny
   Shakespeare, model + cached-vs-full check, pre-training, greedy / top-p / top-k sampling, LoRA-SFT + DPO, int8 /

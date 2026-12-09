@@ -46,4 +46,5 @@ Rules for every item:
 - [x] Export weights to `safetensors` + a Hugging Face–style `config.json` — `llm/export.py` (`save_pretrained`, `load_pretrained`, `scripts/export_hf.py`)
 - [x] Hugging Face `tokenizer.json` for our byte-level BPE so `AutoTokenizer` loads the export too (follow-up to `llm/export.py`) — `llm/hf_tokenizer.py` (`save_hf_tokenizer`, `save_pretrained(..., hf_tokenizer=True)`, `scripts/export_hf.py --hf-tokenizer`)
 - [x] Google Colab notebook that runs the whole course on a free GPU — `notebooks/colab_course.ipynb` (+ `scripts/run_notebook.py`, a headless runner the tests use to execute it end to end)
-- [ ] Multilingual tokenizer experiment (Arabic / French / English compression comparison)
+- [x] Multilingual tokenizer experiment (Arabic / French / English compression comparison) — `llm/multilingual.py` (`train_bpe`, `temperature_mix`, `parity`), `scripts/multilingual_tokenizer.py`
+- [ ] Keep Arabic harakat / combining marks inside words in the split regex, opt-in, measured on vocalised text (follow-up to `llm/multilingual.py`)
