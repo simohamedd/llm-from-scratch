@@ -11,13 +11,60 @@ from __future__ import annotations
 
 import json
 import re
+import sys
+import unicodedata
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 # GPT-4-style pre-tokenisation pattern (simplified to the stdlib `re` module).
 # `_` is a word character for `re` but not a letter or digit: `(?:[^\s\w]|_)+` keeps it with the
 # punctuation run (before, no branch matched it and "tool_call" encoded as "toolcall").
 SPLIT_PATTERN = r"""'(?:[sdmt]|ll|ve|re)| ?[^\W\d_]+| ?\d{1,3}| ?(?:[^\s\w]|_)+|\s+(?!\S)|\s+"""
+_WORD_BRANCH = r" ?[^\W\d_]+"
+
+
+@lru_cache(maxsize=None)
+def mark_runs() -> tuple[tuple[int, int], ...]:
+    """Every Unicode combining mark (categories Mn, Mc, Me) as (first, last) code point runs.
+
+    Marks are what Python's `\\w` leaves out: Arabic harakat (fatha U+064E, shadda U+0651, sukun
+    U+0652...), the decomposed accents of NFD Latin text (U+0301), Hebrew points, Indic vowel signs
+    (Devanagari U+093E is Mc). `'\\u064e'.isalnum()` is False, so the default pattern cuts a
+    vocalised word at every mark. Built from `unicodedata`, so it matches this Python's Unicode version.
+    """
+    runs, start, prev = [], None, None
+    for c in range(sys.maxunicode + 1):
+        if unicodedata.category(chr(c))[0] == "M":
+            if start is None or c != prev + 1:
+                if start is not None:
+                    runs.append((start, prev))
+                start = c
+            prev = c
+    runs.append((start, prev))
+    return tuple(runs)
+
+
+@lru_cache(maxsize=None)
+def marks_split_pattern() -> str:
+    """`SPLIT_PATTERN` whose word branch also keeps combining marks *after* a letter inside the word.
+
+    ` ?[^\\W\\d_]+`  becomes  ` ?[^\\W\\d_](?:[^\\W\\d_]|[marks])*`: a word still starts with a letter,
+    then letters and marks in any order. "بِسْمِ" is one chunk instead of six (ب ِ س ْ م ِ). On text
+    without marks (English, NFC French, unvocalised Arabic) it splits exactly like `SPLIT_PATTERN`.
+    A mark that does not follow a letter (after a space, a digit) still falls into the punctuation branch.
+    """
+    cls = "".join(f"\\U{a:08X}" if a == b else f"\\U{a:08X}-\\U{b:08X}" for a, b in mark_runs())
+    return SPLIT_PATTERN.replace(_WORD_BRANCH, rf" ?[^\W\d_](?:[^\W\d_]|[{cls}])*", 1)
+
+
+def resolve_split_pattern(pattern: str | None) -> str:
+    """None / "default" -> SPLIT_PATTERN, "marks" -> marks_split_pattern(), anything else is a regex."""
+    if pattern in (None, "default"):
+        return SPLIT_PATTERN
+    if pattern == "marks":
+        return marks_split_pattern()
+    return pattern
 
 
 def _pair_counts(ids: list[int], counts: Counter | None = None) -> Counter:
@@ -40,11 +87,15 @@ def _merge(ids: list[int], pair: tuple[int, int], new_id: int) -> list[int]:
 
 
 class BPETokenizer:
-    def __init__(self, special_tokens: list[str] | None = None):
+    """Byte-level BPE. `split_pattern` (opt-in): None / "default" = `SPLIT_PATTERN`, "marks" = keep
+    combining marks (Arabic harakat, NFD accents, Indic vowel signs) inside words, or any regex."""
+
+    def __init__(self, special_tokens: list[str] | None = None, split_pattern: str | None = None):
         self.merges: dict[tuple[int, int], int] = {}
         self.vocab: dict[int, bytes] = {i: bytes([i]) for i in range(256)}
         self.special_tokens: dict[str, int] = {}
-        self._pattern = re.compile(SPLIT_PATTERN)
+        self.split_pattern = resolve_split_pattern(split_pattern)
+        self._pattern = re.compile(self.split_pattern)
         self._init_special = special_tokens or ["<|bos|>", "<|eos|>", "<|pad|>", "<|user|>", "<|assistant|>"]
 
     # ------------------------------------------------------------------ training
@@ -118,12 +169,14 @@ class BPETokenizer:
             "merges": [[a, b, i] for (a, b), i in self.merges.items()],
             "special_tokens": self.special_tokens,
         }
+        if self.split_pattern != SPLIT_PATTERN:          # default files stay exactly as before
+            data["split_pattern"] = self.split_pattern
         Path(path).write_text(json.dumps(data))
 
     @classmethod
     def load(cls, path: str | Path) -> "BPETokenizer":
         data = json.loads(Path(path).read_text())
-        tok = cls(special_tokens=list(data["special_tokens"]))
+        tok = cls(special_tokens=list(data["special_tokens"]), split_pattern=data.get("split_pattern"))
         for a, b, i in data["merges"]:
             tok.merges[(a, b)] = i
             tok.vocab[i] = tok.vocab[a] + tok.vocab[b]

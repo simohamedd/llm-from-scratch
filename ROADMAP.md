@@ -47,4 +47,4 @@ Rules for every item:
 - [x] Hugging Face `tokenizer.json` for our byte-level BPE so `AutoTokenizer` loads the export too (follow-up to `llm/export.py`) — `llm/hf_tokenizer.py` (`save_hf_tokenizer`, `save_pretrained(..., hf_tokenizer=True)`, `scripts/export_hf.py --hf-tokenizer`)
 - [x] Google Colab notebook that runs the whole course on a free GPU — `notebooks/colab_course.ipynb` (+ `scripts/run_notebook.py`, a headless runner the tests use to execute it end to end)
 - [x] Multilingual tokenizer experiment (Arabic / French / English compression comparison) — `llm/multilingual.py` (`train_bpe`, `temperature_mix`, `parity`), `scripts/multilingual_tokenizer.py`
-- [ ] Keep Arabic harakat / combining marks inside words in the split regex, opt-in, measured on vocalised text (follow-up to `llm/multilingual.py`)
+- [x] Keep Arabic harakat / combining marks inside words in the split regex, opt-in, measured on vocalised text (follow-up to `llm/multilingual.py`) — `llm/tokenizer.py` (`split_pattern="marks"`, `marks_split_pattern`), `scripts/harakat_tokenizer.py`

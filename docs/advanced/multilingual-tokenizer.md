@@ -129,13 +129,15 @@ were not comparable in this run — the machine was shared with the test suite.)
 match it, but harakat (short-vowel marks such as ـَ, ـّ) are combining marks, not word characters, so
 a vocalised word is cut at every mark. This Arabic text is mostly unvocalised (7,607 marks in 2.4M
 characters), so it barely matters here — on fully vocalised text (Quran, children's books) it does.
+The opt-in fix and its measurements: [Keeping harakat inside words](harakat-split.md).
 
 ## Exercises
 1. Add a fourth language from the same corpus (e.g. `Chinese.xml` or `Russian.xml`: 3 bytes / 2 bytes per
    character). Where does it land with the English-only tokenizer and with the shared one?
 2. Find the α that equalises French and Arabic parity at vocab 2,048. How much does English lose?
 3. Fix the harakat split: add `\p{Mn}`-style marks to the word branch of `SPLIT_PATTERN` (in Python
-   `re`, list the ranges explicitly, e.g. `ً-ٰٟ`) and compare on a vocalised text.
+   `re`, list the ranges explicitly, e.g. `ً-ٰٟ`) and compare on a vocalised text. (Solution:
+   [harakat-split.md](harakat-split.md), `split_pattern="marks"`.)
 4. Repeat experiment 4 with the *same number of bytes* (not steps) for both tokenizers. Is the shared
    tokenizer still better per byte?
 5. Vocabulary transfer: start from an English tokenizer and *append* Arabic merges learned on Arabic

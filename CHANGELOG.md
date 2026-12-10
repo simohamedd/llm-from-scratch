@@ -3,6 +3,33 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-10 — Keep Arabic harakat (combining marks) inside words in the split regex (opt-in)
+- `llm/tokenizer.py`: `BPETokenizer(split_pattern=...)` — None / `"default"` = `SPLIT_PATTERN` (unchanged),
+  `"marks"` = `marks_split_pattern()`, or any regex. `mark_runs()` lists every Unicode combining mark (Mn / Mc / Me,
+  310 runs, 0.09 s, cached); the word branch ` ?[^\W\d_]+` becomes ` ?[^\W\d_](?:[^\W\d_]|[marks])*`, so harakat,
+  NFD accents and Indic vowel signs continue a word instead of being cut out of it (`'َ'.isalnum()` is False,
+  so Python's `\w` never matched them). The pattern is saved in the tokenizer file only when non-default (default
+  files unchanged) and loaded back; `train_bpe(..., split_pattern=)`; `scripts/prepare_data.py --split-pattern marks`
+- `llm/hf_tokenizer.py`: the HF export now writes the tokenizer's own pattern — the marks class as the same explicit
+  code-point runs for Oniguruma — and `load_hf_tokenizer` restores it; an untranslated custom pattern raises
+  instead of silently exporting the default one
+- `llm/multilingual.py`: `strip_marks`, `mark_share`, `split_stats` (chunks per word, % of words cut by a mark),
+  `parse_quran_json`; `scripts/harakat_tokenizer.py` (fully vocalised Quran from `semarketir/quranjson`, every 10th
+  verse held out, Bible ar / en as the control, `--lm-steps` / `--seeds`, `--json`)
+- `tests/test_35_harakat_split.py` (7 tests: words kept whole for Arabic / NFD / Devanagari and splits identical on
+  text without marks, mark runs = exactly the M* categories, train / save / load + fast trainer = reference trainer,
+  letter+mark tokens only learnable with the option, measurement helpers + Quran parser, HF export round trip +
+  `tokenizers` ids identical, Oniguruma split = Python on every assigned BMP character); full suite: 298 passed
+  (`tokenizers` / `transformers` installed here, so the previously skipped HF tests ran too)
+- Measured (635 held-out vocalised verses, 43 % of characters are marks): default regex cuts **94.4 % of words**,
+  6.74 chunks / word → 1.00 with marks. BPE on the vocalised training verses: the default **stops after 359
+  merges** (nothing left to merge) and stays at 6.74 tokens / word at vocab 1,024 / 2,048 / 4,096; marks: 4.02 /
+  2.82 / 2.18 / **1.79** at 512 / 1,024 / 2,048 / 4,096 (stripped text: 1.47 at 4,096). Control: Tiny Shakespeare
+  and the English Bible give identical merges and token counts; unvocalised Arabic Bible −0.11 % tokens. nano LM
+  (vocab 1,024, 400 steps): bits per byte **0.864 / 0.869 → 0.730 / 0.737** (seeds 0 / 1) — but the default
+  tokenizer given the same bytes (941 steps) reaches 0.738, so at this scale the gain is efficiency (2.35× fewer
+  tokens for the same text), not better modelling per byte. Doc: `docs/advanced/harakat-split.md`
+
 ## 2026-12-09 — Multilingual tokenizer experiment: English / French / Arabic on parallel text
 - `llm/multilingual.py`: `train_bpe` — the same merges as `BPETokenizer.train` (identical order and tie-breaking,
   checked by the tests) but counting each distinct chunk once × frequency and re-counting only the chunks that

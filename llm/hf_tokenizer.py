@@ -46,7 +46,7 @@ import sys
 import warnings
 from pathlib import Path
 
-from .tokenizer import SPLIT_PATTERN, BPETokenizer
+from .tokenizer import SPLIT_PATTERN, BPETokenizer, mark_runs, marks_split_pattern
 
 
 # ------------------------------------------------------------------ bytes <-> printable characters
@@ -89,12 +89,21 @@ def _python_whitespace() -> str:
 
 
 def hf_split_pattern(pattern: str = SPLIT_PATTERN) -> str:
-    """Our Python-`re` split pattern rewritten for Oniguruma with identical character classes."""
-    if pattern != SPLIT_PATTERN:
-        raise NotImplementedError("only the course's SPLIT_PATTERN has a checked translation")
+    """Our Python-`re` split pattern rewritten for Oniguruma with identical character classes.
+
+    Supports `SPLIT_PATTERN` and `marks_split_pattern()`; for the latter the mark class is written
+    out as the same explicit code point runs Python uses, so the two agree by construction."""
+    letters = r"[\p{L}\p{Nl}\p{No}]"
+    if pattern == SPLIT_PATTERN:
+        word = letters + "+"                                         # ' ?[^\W\d_]+'
+    elif pattern == marks_split_pattern():
+        marks = "".join(f"\\x{{{a:X}}}" if a == b else f"\\x{{{a:X}}}-\\x{{{b:X}}}" for a, b in mark_runs())
+        word = rf"{letters}(?:{letters}|[{marks}])*"                 # ' ?[^\W\d_](?:[^\W\d_]|[marks])*'
+    else:
+        raise NotImplementedError("only SPLIT_PATTERN and marks_split_pattern() have a checked translation")
     ws = _python_whitespace()
     return ("'(?:[sdmt]|ll|ve|re)"                    # contractions, unchanged
-            r"| ?[\p{L}\p{Nl}\p{No}]+"                 # ' ?[^\W\d_]+'  : letter runs
+            rf"| ?{word}"                              # letter runs (+ marks after a letter, opt-in)
             r"| ?\p{Nd}{1,3}"                          # ' ?\d{1,3}'    : up to 3 digits
             rf"| ?[^{ws}\p{{L}}\p{{N}}]+"              # ' ?(?:[^\s\w]|_)+' : punctuation (and '_') runs
             rf"|[{ws}]+(?![^{ws}])"                    # '\s+(?!\S)'    : whitespace not before a word
@@ -125,7 +134,7 @@ def hf_tokenizer_json(tok: BPETokenizer) -> dict:
         "added_tokens": added,
         "normalizer": None,
         "pre_tokenizer": {"type": "Sequence", "pretokenizers": [
-            {"type": "Split", "pattern": {"Regex": hf_split_pattern()}, "behavior": "Isolated", "invert": False},
+            {"type": "Split", "pattern": {"Regex": hf_split_pattern(tok.split_pattern)}, "behavior": "Isolated", "invert": False},
             {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": False},
         ]},
         "post_processor": None,               # we add no BOS automatically: the chat template writes it
@@ -190,7 +199,11 @@ def load_hf_tokenizer(path: str | Path) -> BPETokenizer:
     if any(vocab.get(BYTE_TO_CHAR[b]) != b for b in range(256)):
         raise ValueError("not an llm-from-scratch tokenizer: ids 0..255 are not the raw bytes")
     specials = [t["content"] for t in sorted(data.get("added_tokens", []), key=lambda t: t["id"])]
-    tok = BPETokenizer(special_tokens=specials)
+    split = "default"
+    for pre in (data.get("pre_tokenizer") or {}).get("pretokenizers", []):
+        if pre.get("type") == "Split" and pre["pattern"].get("Regex") == hf_split_pattern(marks_split_pattern()):
+            split = "marks"                                   # exported with the opt-in marks pattern
+    tok = BPETokenizer(special_tokens=specials, split_pattern=split)
     for k, m in enumerate(model["merges"]):
         a, b = m.split(" ") if isinstance(m, str) else m          # "a b" (classic) or ["a", "b"] (tokenizers >= 0.20)
         ia, ib = vocab[a], vocab[b]

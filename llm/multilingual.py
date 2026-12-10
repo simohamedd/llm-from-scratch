@@ -20,9 +20,13 @@ This module gives everything the experiment in `scripts/multilingual_tokenizer.p
   much of the learned vocabulary went to each writing system.
 * `parse_bible_xml` / `parallel_split` — read the verse-aligned multilingual Bible corpus
   (Christodoulopoulos & Steedman 2015) so every language is measured on the same content.
+* `strip_marks`, `mark_share`, `split_stats`, `parse_quran_json` — the harakat follow-up: how the
+  split regex cuts vocalised Arabic, and the opt-in `split_pattern="marks"` that keeps combining
+  marks inside words (`llm.tokenizer.marks_split_pattern`, `scripts/harakat_tokenizer.py`).
 """
 from __future__ import annotations
 
+import json
 import random
 import re
 import unicodedata
@@ -36,7 +40,8 @@ def _pairs(ids: list[int]) -> Counter:
     return Counter(zip(ids, ids[1:]))
 
 
-def train_bpe(text: str, vocab_size: int, special_tokens: list[str] | None = None) -> BPETokenizer:
+def train_bpe(text: str, vocab_size: int, special_tokens: list[str] | None = None,
+              split_pattern: str | None = None) -> BPETokenizer:
     """Train a `BPETokenizer` with exactly the merges `BPETokenizer.train` would pick, but fast.
 
     The reference trainer re-counts every pair in the whole corpus for every merge. Two classic
@@ -51,8 +56,10 @@ def train_bpe(text: str, vocab_size: int, special_tokens: list[str] | None = Non
     Ties: `max` over a Counter returns the pair inserted first, i.e. the pair that occurs first
     when the corpus is read left to right. Distinct chunks are kept in first-occurrence order, so
     breaking ties by (first chunk, position in chunk) reproduces the reference merges exactly.
+
+    `split_pattern` is passed to `BPETokenizer` (e.g. "marks" keeps Arabic harakat inside words).
     """
-    tok = BPETokenizer(special_tokens=special_tokens)
+    tok = BPETokenizer(special_tokens=special_tokens, split_pattern=split_pattern)
     n_special = len(tok._init_special)
     n_merges = vocab_size - 256 - n_special
     assert n_merges >= 0, "vocab_size must be >= 256 + number of special tokens"
@@ -199,6 +206,42 @@ def vocab_by_script(tok: BPETokenizer) -> Counter:
     return Counter(script_of(tok.vocab[i]) for i in tok.merges.values())
 
 
+# ---------------------------------------------------------------------------- combining marks (harakat)
+def is_mark(ch: str) -> bool:
+    """Unicode combining mark (Mn / Mc / Me): Arabic harakat, NFD accents, Indic vowel signs..."""
+    return unicodedata.category(ch)[0] == "M"
+
+
+def strip_marks(text: str) -> str:
+    """Drop every combining mark — vocalised Arabic becomes the usual unvocalised spelling."""
+    return "".join(ch for ch in text if not is_mark(ch))
+
+
+def mark_share(texts: list[str]) -> float:
+    """Fraction of characters that are combining marks (≈0 for news Arabic, ~0.4 for the Quran)."""
+    n = sum(len(t) for t in texts)
+    return sum(is_mark(ch) for t in texts for ch in t) / max(n, 1)
+
+
+def split_stats(texts: list[str], split_pattern: str | None = None) -> dict[str, float]:
+    """How a pre-tokenisation pattern cuts whitespace-separated words.
+
+    `chunks_per_word`: regex chunks per word (BPE can never merge across a chunk boundary, so this
+    is a floor on tokens per word). `words_cut_by_marks`: share of words that get *more* chunks than
+    the same word with its marks stripped — i.e. words a combining mark breaks apart (a "word" that
+    is only a mark, like the Quranic pause signs ۚ ۖ written between words, does not count).
+    """
+    rx = re.compile(BPETokenizer(split_pattern=split_pattern).split_pattern)
+    words = chunks = cut = 0
+    for t in texts:
+        for w in t.split():
+            n = len(rx.findall(w))
+            words += 1
+            chunks += n
+            cut += n > max(len(rx.findall(strip_marks(w))), 1)   # a lone mark (Quranic pause sign) is no cut
+    return {"words": words, "chunks_per_word": chunks / max(words, 1), "words_cut_by_marks": cut / max(words, 1)}
+
+
 # ---------------------------------------------------------------------------- data
 _SEG = re.compile(r'<seg id="([^"]+)"[^>]*>(.*?)</seg>', re.S)
 
@@ -217,6 +260,17 @@ def parse_bible_xml(xml: str) -> dict[str, str]:
         if text:
             out[vid] = text
     return out
+
+
+def parse_quran_json(js: str) -> list[str]:
+    """Verses, in order, from one surah file of the `semarketir/quranjson` repository.
+
+    Fully vocalised Uthmani script: every consonant carries its haraka, which makes it the standard
+    stress test for how a tokenizer handles Arabic diacritics.
+    """
+    verses = json.loads(js)["verse"]
+    keys = sorted(verses, key=lambda k: int(k.split("_")[1]))
+    return [" ".join(verses[k].replace("﻿", "").split()) for k in keys if verses[k].strip()]
 
 
 def parallel_split(bibles: dict[str, dict[str, str]], every: int = 10) -> tuple[dict, dict]:
