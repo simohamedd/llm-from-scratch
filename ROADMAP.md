@@ -18,6 +18,9 @@ Rules for every item:
 - [x] Shared expert + aux-loss-free load balancing for MoE (DeepSeek-V3) — `llm/moe.py`
 - [x] YaRN / NTK RoPE scaling for longer context at inference — `llm/rope_scaling.py`
 - [x] MLA query compression + precomputed absorbed weights for faster decoding (follow-up to `llm/mla.py`)
+- [x] Gated attention: sigmoid output gate per head (Qwen3-Next, NeurIPS 2025 best paper) + attention-sink / massive-activation probes — `llm/gated_attention.py` (`attn_gate="headwise" | "elementwise"`)
+- [ ] Learned attention-sink logits per head (gpt-oss) — compare against gated attention with the probes from `llm/gated_attention.py`
+- [ ] Gated DeltaNet linear-attention layers in a hybrid 3:1 stack (Qwen3-Next, Kimi Linear) — constant-size recurrent state instead of a KV cache
 
 ## Training
 - [x] Muon optimizer option for matrix weights — `llm/muon.py`

@@ -15,6 +15,7 @@ Components, each a small class you can read top to bottom:
   * optional gradient checkpointing — recompute activations in backward (cfg.grad_checkpoint, see checkpointing.py)
   * optional multi-token prediction heads — extra training loss on tokens 2..D+1 ahead (cfg.mtp_depth, see mtp.py)
   * optional key-padding mask for batched generation of left-padded prompts (cache.key_valid, see batching.py)
+  * optional sigmoid output gate on attention (cfg.attn_gate, Qwen3-Next, see gated_attention.py)
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ import torch.nn.functional as F
 
 from .checkpointing import checkpoint, should_checkpoint
 from .config import ModelConfig
+from .gated_attention import make_gate
 from .batching import padded_attention_mask
 from .moe import MoEFFN, expert_hidden
 from .rope_scaling import rope_tables
@@ -108,6 +110,8 @@ class Attention(nn.Module):
         # QK-norm: one RMSNorm (over head_dim) shared by all query heads, one for all key heads
         self.q_norm = RMSNorm(self.hd) if cfg.qk_norm else None
         self.k_norm = RMSNorm(self.hd) if cfg.qk_norm else None
+        # gated attention: sigmoid(x·W_g) ⊙ attention output, before wo (None = off)
+        self.gate = make_gate(cfg)
 
     def forward(self, x, cos, sin, cache: KVCache | None = None):
         B, T, _ = x.shape
@@ -128,7 +132,7 @@ class Attention(nn.Module):
         if self.cfg.attn_softcap > 0:   # hand-written attention (SDPA can't soft-cap scores)
             y = softcapped_attention(q, k, v, self.cfg.attn_softcap, window=self.window,
                                      dropout_p=self.dropout if self.training else 0.0, mask=pad_mask)
-            return self.wo(y.transpose(1, 2).contiguous().view(B, T, -1))
+            return self._out(x, y)
         # causal mask is only needed when processing more than one new token
         is_causal = T > 1 and (cache is None or cache.length == T)
         mask = None
@@ -143,6 +147,13 @@ class Attention(nn.Module):
             q, k, v, attn_mask=mask, is_causal=is_causal,
             dropout_p=self.dropout if self.training else 0.0,
         )
+        return self._out(x, y)
+
+    def _out(self, x, y):
+        """(optional gate) -> merge heads -> output projection. y: (B, H, T, D)."""
+        if self.gate is not None:
+            y = self.gate(x, y)
+        B, _, T, _ = y.shape
         return self.wo(y.transpose(1, 2).contiguous().view(B, T, -1))
 
 
@@ -165,6 +176,8 @@ class Block(nn.Module):
         super().__init__()
         self.norm1 = RMSNorm(cfg.d_model)
         if cfg.mla_kv_rank > 0:
+            if cfg.attn_gate:
+                raise NotImplementedError("attn_gate is not implemented for MLA (it would block the absorbed W_o)")
             from .mla import MLAttention   # imported here: mla.py builds on this module
             self.attn = MLAttention(cfg, layer_idx)
         else:

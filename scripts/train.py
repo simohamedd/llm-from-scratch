@@ -58,6 +58,8 @@ def main():
     ap.add_argument("--mtp-depth", type=int, default=0,
                     help="multi-token prediction: extra future tokens per position, e.g. 1 (see docs/advanced/multi-token-prediction.md)")
     ap.add_argument("--mtp-weight", type=float, default=0.3, help="weight λ of the MTP loss")
+    ap.add_argument("--attn-gate", default="", choices=["", "headwise", "elementwise"],
+                    help="sigmoid gate on the attention output (Qwen3-Next: elementwise)")
     ap.add_argument("--backend", default=None, choices=[None, "gloo", "nccl"],
                     help="torchrun process-group backend (default: nccl on GPU, gloo on CPU)")
     a = ap.parse_args()
@@ -74,6 +76,7 @@ def main():
     cfg.rope_scaling, cfg.rope_factor, cfg.rope_original_context = a.rope_scaling, a.rope_factor, a.rope_original_context
     cfg.grad_checkpoint, cfg.checkpoint_every = a.grad_checkpoint, a.checkpoint_every
     cfg.mtp_depth, cfg.mtp_weight = a.mtp_depth, a.mtp_weight
+    cfg.attn_gate = a.attn_gate
     ds = TokenDataset.from_text_file(a.data, tok, cfg.context_length)
     model = GPT(cfg)
     tc = TrainConfig(max_steps=a.steps, batch_size=a.batch_size, lr=a.lr, compile=a.compile, optimizer=a.optimizer,

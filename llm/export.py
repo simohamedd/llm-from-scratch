@@ -188,6 +188,8 @@ def check_exportable(cfg: ModelConfig):
         problems.append("logit soft-capping")
     if cfg.sliding_window > 0:
         problems.append("sliding-window attention")
+    if cfg.attn_gate:
+        problems.append("gated attention (attn_gate)")
     if cfg.rope_scaling == "ntk" and cfg.rope_factor != 1.0:
         problems.append("static NTK-aware RoPE scaling (HF only has the *dynamic* variant)")
     if problems:

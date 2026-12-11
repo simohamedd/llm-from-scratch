@@ -44,6 +44,8 @@ class ModelConfig:
     # Multi-token prediction auxiliary heads (0 = off). See llm/mtp.py
     mtp_depth: int = 0          # extra future tokens predicted per position (DeepSeek-V3: 1)
     mtp_weight: float = 0.3     # λ: loss = main + λ · mean MTP loss (DeepSeek-V3: 0.3, later 0.1)
+    # Gated attention ("" = off). See llm/gated_attention.py
+    attn_gate: str = ""         # "elementwise" (Qwen3-Next) or "headwise": sigmoid gate on the attention output
 
     @property
     def head_dim(self) -> int:

@@ -3,6 +3,27 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-11 — Gated attention: a sigmoid gate on each head's attention output (Qwen3-Next)
+- Backlog was complete, so a notable recent technique was added to `ROADMAP.md` and built: Qiu et al., "Gated
+  Attention for LLMs" (Qwen, NeurIPS 2025 best paper), used in Qwen3-Next. Two follow-ups queued (learned
+  attention-sink logits as in gpt-oss; Gated DeltaNet hybrid layers)
+- `llm/gated_attention.py`: `OutputGate` — `out = W_o · concat_h(sigmoid(x·W_g,h) ⊙ attn_h)`, `"headwise"` (one
+  scalar per head, +d_model·H params / layer) or `"elementwise"` (one per head dim, the size of W_q); probes
+  `attention_probs`, `attention_sink_share`, `max_activation`, `mean_gate`
+- `ModelConfig(attn_gate="" | "headwise" | "elementwise")` (default off, existing models unchanged), applied in
+  both the SDPA and the soft-capped attention paths (`Attention._out`), works with KV cache / sliding window /
+  padding masks; refused with MLA and by the HF export; `scripts/train.py --attn-gate`;
+  `scripts/gated_attention_experiment.py` (baseline vs headwise vs elementwise, `--seeds`, `--lr`, `--json`)
+- `tests/test_36_gated_attention.py` (6 tests: defaults + parameter counts + refusals, gate math incl. fully
+  open = identity / closed = zero, cached decoding = full forward for both gates × plain / QK-norm + soft-cap /
+  sliding window, recomputed attention probabilities reproduce the layer output, training + gate gradients);
+  full suite: 294 passed, 10 skipped (`tokenizers` / `transformers` not installed in this run)
+- Measured (nano, Tiny Shakespeare vocab 512, 400 steps, seeds 0 / 1): val loss plain 2.860 → headwise **2.829**
+  (+0.3 % params) → elementwise **2.812** (+8.2 %), better on both seeds. At lr 1e-2 (3.3× default) the plain
+  model's largest residual activation jumps 5 → 166 and loss 2.966; gated 84–108 and 2.911 / 2.873. No attention
+  sink exists at this scale (first-token share 0.005–0.011 for all models vs 0.023 uniform), so the paper's
+  sink-removal effect is not reproduced here. ~5 % slower steps on CPU. Doc: `docs/advanced/gated-attention.md`
+
 ## 2026-12-10 — Keep Arabic harakat (combining marks) inside words in the split regex (opt-in)
 - `llm/tokenizer.py`: `BPETokenizer(split_pattern=...)` — None / `"default"` = `SPLIT_PATTERN` (unchanged),
   `"marks"` = `marks_split_pattern()`, or any regex. `mark_runs()` lists every Unicode combining mark (Mn / Mc / Me,
