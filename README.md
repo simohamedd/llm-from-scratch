@@ -4,6 +4,8 @@
 LoRA fine-tuning, DPO alignment, quantization and an OpenAI-compatible API — in ~1,000 lines of
 readable PyTorch. Then use it like any other LLM.**
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/simohamedd/llm-from-scratch/blob/main/notebooks/colab_course.ipynb) — run the whole course on a free GPU, no install.
+
 The repo keeps itself current: a weekly **LLM Radar** bot tracks new releases across the LLM
 ecosystem and new arXiv papers, and opens a Pull Request with what changed.
 → see [`docs/LLM_RADAR.md`](docs/LLM_RADAR.md)
@@ -20,12 +22,45 @@ ecosystem and new arXiv papers, and opens a Pull Request with what changed.
 | 4 | [Inference](docs/04-inference.md) | greedy / temperature / top-k / top-p, streaming | `llm/generate.py` | `chapter/04-inference` |
 | 5 | [Fine-tuning](docs/05-finetuning.md) | chat template, SFT, **LoRA**, **DPO** | `llm/lora.py`, `llm/finetune.py` | `chapter/05-finetuning` |
 | 6 | [Serving](docs/06-serving.md) | int8 quantization, **OpenAI-compatible API** with SSE streaming | `llm/serve.py`, `llm/quantize.py` | `chapter/06-serving` |
-| 7 | [Apps](docs/07-apps.md) | RAG, tool use, agents, MCP on top of your model | 🚧 | `chapter/07-apps` |
+| 7 | [Apps](docs/07-apps.md) | RAG, tool use, agents, MCP on top of your model | `llm/rag.py`, `llm/tools.py` (MCP 🚧) | `chapter/07-apps` |
+| + | [Mixture of Experts](docs/advanced/mixture-of-experts.md) | router, top-k experts, load-balancing loss | `llm/moe.py` | `develop` |
+| + | [Shared experts & aux-loss-free balancing](docs/advanced/deepseek-moe.md) | always-on shared experts, bias-only routing balance (DeepSeek-V3) | `llm/moe.py` | `develop` |
+| + | [QK-norm & soft-capping](docs/advanced/qk-norm-softcap.md) | RMSNorm on Q/K heads, tanh logit caps (training stability) | `llm/stability.py` | `develop` |
+| + | [Sliding-window attention](docs/advanced/sliding-window-attention.md) | banded local attention, local/global layers, rolling KV cache | `llm/sliding_window.py` | `develop` |
+| + | [Multi-head Latent Attention](docs/advanced/multi-head-latent-attention.md) | compressed latent KV cache, decoupled RoPE, weight absorption (DeepSeek) | `llm/mla.py` | `develop` |
+| + | [MLA query compression & merged weights](docs/advanced/mla-decoding.md) | low-rank queries, precomputed absorbed matrices for faster decoding (DeepSeek) | `llm/mla.py` | `develop` |
+| + | [RoPE scaling (PI / NTK / YaRN)](docs/advanced/rope-scaling.md) | run past the training length: interpolated frequencies, YaRN ramp + temperature | `llm/rope_scaling.py` | `develop` |
+| + | [Gated attention](docs/advanced/gated-attention.md) | query-dependent sigmoid gate on each head's attention output before W_o (Qwen3-Next, NeurIPS 2025 best paper), headwise or elementwise, plus tools to measure attention sinks and massive activations; measured on nano: val loss −0.031 (headwise, +0.3 % params) / −0.049 (elementwise) on 2 seeds, at a 3.3× learning rate max residual activation 166 → 84–108 — no attention sink exists at this scale to remove | `llm/gated_attention.py` | `develop` |
+| + | [Muon optimizer](docs/advanced/muon.md) | momentum + Newton-Schulz orthogonalisation for matrix weights, AdamW for the rest (Kimi K2, Moonlight) | `llm/muon.py` | `develop` |
+| + | [Warmup-Stable-Decay schedule](docs/advanced/wsd-schedule.md) | constant LR plateau + short final decay (linear / cosine / 1-sqrt), budget-free training (MiniCPM, SmolLM2) | `llm/schedules.py` | `develop` |
+| + | [Gradient checkpointing](docs/advanced/gradient-checkpointing.md) | drop block activations in forward, recompute them in backward via saved-tensor hooks (2–2.6× less peak memory, identical gradients) | `llm/checkpointing.py` | `develop` |
+| + | [Multi-GPU data-parallel training](docs/advanced/distributed-training.md) | `torchrun`, broadcast weights, bucketed gradient all-reduce (= one big batch), rank-0 logging / checkpoints | `llm/distributed.py` | `develop` |
+| + | [Multi-token prediction](docs/advanced/multi-token-prediction.md) | DeepSeek-V3 sequential MTP modules: predict tokens 2..D+1 ahead with shared embedding/head, train-only extra loss | `llm/mtp.py` | `develop` |
+| + | [MTP self-speculative decoding](docs/advanced/mtp-speculative-decoding.md) | MTP heads draft the next tokens, one main pass verifies them (rejection sampling, cache rollback); greedy output identical to plain | `llm/speculative.py` | `develop` |
+| + | [Draft-model speculative decoding](docs/advanced/draft-model-speculative-decoding.md) | a small model with the same tokenizer drafts K tokens, the big one verifies them in one pass (exact target distribution, both caches rolled back) | `llm/speculative.py` | `develop` |
+| + | [Batched generation](docs/advanced/batched-generation.md) | many prompts at once: left padding, key-padding attention mask (RoPE needs no fix), per-row stop; greedy output identical, ~10× tokens/s at batch 32 on CPU | `llm/batching.py` | `develop` |
+| + | [int4 group-wise quantization](docs/advanced/int4-quantization.md) | GGUF Q4_0 / Q4_1: one fp16 scale per 32 weights, two codes per byte; 4.5 bits / weight, Linears 7× smaller than fp32 with no measurable loss change at this scale | `llm/quantize.py` | `develop` |
+| + | [Prefix caching](docs/advanced/prefix-caching.md) | reuse the KV cache of the longest prompt prefix seen before (repeated system prompts, multi-turn history): 78–90 % fewer prefilled tokens, up to 3.3× faster time-to-first-token, identical output; `--prefix-cache N` in the server | `llm/prefix_cache.py` | `develop` |
+| + | [GRPO reasoning RL](docs/advanced/grpo.md) | sample a group per prompt, group-relative advantages, clipped ratio + k3 KL, verifiable reward (2-digit addition); DAPO / Dr. GRPO loss variants | `llm/grpo.py` | `develop` |
+| + | [QLoRA](docs/advanced/qlora.md) | LoRA on a frozen 4-bit base: NF4 quantile levels, double-quantized scales (4.2 bits / weight), adapters on all linears, exact merge; frozen weights 4.7× smaller, loss within noise of fp32 LoRA | `llm/qlora.py` | `develop` |
+| + | [Evaluation](docs/advanced/evaluation.md) | deterministic strided perplexity + bits per byte, LAMBADA-style last-word exact match, 4-way cloze multiple choice by log-likelihood (acc / acc_norm); `scripts/evaluate.py` compares checkpoints in one table | `llm/evaluate.py` | `develop` |
+| + | [RAG over local documents](docs/advanced/rag.md) | line-aware chunking, mean-pooled hidden-state embeddings (centred cosine), BM25, hybrid RRF, prompt stuffing within the context budget; measured: BM25 beats the nano LM's own embeddings ~3× on an inverse-cloze retrieval task | `llm/rag.py` | `develop` |
+| + | [Tool calling & agent loop](docs/advanced/tool-calling.md) | OpenAI `tools` / `tool_calls` in the server, Hermes-style `<tool_call>` JSON, SFT that trains only the assistant's calls and answers, a `run_agent` loop over HTTP; measured: a 0.77M model answers 100 % of held-out 2-digit add/sub/mul via a calculator tool vs 4 % from its weights | `llm/tools.py` | `develop` |
+| + | [MCP: tools from another process](docs/advanced/mcp.md) | the Model Context Protocol from scratch: JSON-RPC 2.0 over stdio, `initialize` / `tools/list` / `tools/call`, protocol errors vs `isError` tool errors, schema-checked arguments, a client with timeouts that turns any MCP server's tools into `run_agent` tools; measured: 300/300 identical agent transcripts, ~90 µs per call vs ~65 ms per model turn | `llm/mcp.py` | `develop` |
+| + | [Multi-step agent & error recovery](docs/advanced/multistep-agent.md) | chained tool calls (step 2 uses step 1's result), SFT with injected tool failures (timeouts, wrong tool name, wrong arguments) where the mistaken call is loss-masked and only the recovery is trained, a seeded flaky-tool / corrupted-call harness; measured: recovery from one error 0 % → 88–90 %, 2-step accuracy under flaky tools 54 % → 78 % | `llm/multistep.py` | `develop` |
+| + | [safetensors + Hugging Face export](docs/advanced/safetensors-export.md) | the safetensors file format written and read from scratch, Llama / Qwen3 parameter names, the interleaved → rotate-half RoPE row permutation, `config.json` (incl. YaRN), fp16 / bf16 export; measured: `transformers` reproduces our logits to 1e-5 with identical greedy text, bf16 halves the file at +0.001 ppl, skipping the permutation silently gives ppl 17 → 50 | `llm/export.py` | `develop` |
+| + | [Hugging Face `tokenizer.json`](docs/advanced/hf-tokenizer.md) | our byte-level BPE as a `tokenizers` pipeline: GPT-2 byte→printable map, rank-ordered merges, special tokens as `added_tokens`, the split regex translated from Python `re` to Oniguruma class by class, a Jinja chat template; measured: `AutoTokenizer` gives identical ids on all 61,975 validation tokens and `transformers` alone reproduces our greedy text; a naively pasted regex splits 3,508 assigned code points differently (wrong ids on Arabic with harakat) | `llm/hf_tokenizer.py` | `develop` |
+| + | [Whole course on Colab](docs/advanced/colab.md) | one notebook that runs every chapter end to end on a free T4 (falls back to a CPU-sized run): tokenizer → pre-training → sampling → LoRA-SFT + DPO → quantization → OpenAI-compatible server → RAG + tool calling → evaluation → HF export → an advanced-flag experiment; `scripts/run_notebook.py` executes any notebook headlessly (`!` / `%cd` / `%pip`), so a test runs it end to end on every commit | `notebooks/colab_course.ipynb`, `scripts/run_notebook.py` | `develop` |
+| + | [Multilingual tokenization](docs/advanced/multilingual-tokenizer.md) | the same content in English / French / Arabic on a verse-aligned parallel corpus: tokens per verse, parity vs English, fertility, vocab share per script, temperature-sampled language mixes (p ∝ n^α), a BPE trainer with identical merges 100× faster; measured: an English-only tokenizer leaves Arabic at raw bytes (parity 3.6 at vocab 2,048), a shared one brings it to 0.74 and lowers bits per byte in all three languages | `llm/multilingual.py`, `scripts/multilingual_tokenizer.py` | `develop` |
+| + | [Keeping harakat inside words](docs/advanced/harakat-split.md) | opt-in `split_pattern="marks"`: the split regex lets Unicode combining marks (Arabic harakat, NFD accents, Indic vowel signs) continue a word instead of cutting it at every mark; identical splits on text without marks, exported to `tokenizer.json` with identical `tokenizers` splits; measured on the fully vocalised Quran: 94 % of words cut → 0 %, tokens per word 6.74 → 1.79 at vocab 4,096 (the default stops learning merges at 359), nano LM bits per byte 0.86 → 0.73 at equal steps (the default matches it given 2.35× the steps) | `llm/tokenizer.py`, `scripts/harakat_tokenizer.py` | `develop` |
 
 Each `chapter/*` branch contains the project **only up to that chapter**, so you can check one
 out and build the next piece yourself, then compare with the next branch.
 
 ## ⚡ Quick start (≈5 minutes on a laptop CPU)
+
+No local setup? Open [`notebooks/colab_course.ipynb`](notebooks/colab_course.ipynb) in Colab
+(badge above) and *Run all* — it runs every step below and the later chapters too.
 
 ```bash
 git clone https://github.com/<you>/llm-from-scratch && cd llm-from-scratch
@@ -88,13 +123,17 @@ flowchart LR
 | `main` | stable, complete, all tests green |
 | `develop` | integration branch — features and Radar PRs land here first |
 | `chapter/01-tokenizer` … `chapter/07-apps` | step-by-step snapshots of the course |
-| `feature/mixture-of-experts` | 🚧 MoE feed-forward (DeepSeek / Mixtral style) |
 | `feature/grpo-reasoning` | 🚧 GRPO reinforcement learning for reasoning |
-| `feature/speculative-decoding` | 🚧 draft-model speculative decoding |
-| `feature/rag-agent` | 🚧 RAG + tool-calling agent on the local API |
+| `feature/speculative-decoding` | proposal for draft-model speculative decoding (implemented on `develop`) |
+| `feature/rag-agent` | proposal for RAG + tool-calling agent (RAG, tool calling and MCP all implemented on `develop`) |
 | `radar/weekly-update` | created automatically by the LLM Radar bot |
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow.
+
+## 🗓️ Daily improvements
+
+A scheduled job adds one new technique every day from [`ROADMAP.md`](ROADMAP.md) — built from
+scratch, tested, documented, and pushed to `develop`. See [`CHANGELOG.md`](CHANGELOG.md) for what landed.
 
 ## 📡 Staying up to date
 

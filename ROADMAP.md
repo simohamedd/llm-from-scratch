@@ -1,0 +1,53 @@
+# Roadmap — daily improvement backlog
+
+A scheduled job works through this list **one item per day**: it takes the first unchecked item,
+builds it from scratch with tests and a doc, runs the full test suite, ticks the box, logs it in
+[`CHANGELOG.md`](CHANGELOG.md) and pushes to `develop`. `main` is only updated by a human merge.
+
+Rules for every item:
+- from scratch in plain PyTorch, readable (~100-300 lines), no new heavy dependencies
+- a test in `tests/`, a doc in `docs/advanced/` (or the matching chapter doc), README updated
+- the whole suite must pass; if an item can't be finished in one day, split it and do the first part
+- if `radar/state.json` / `docs/LLM_RADAR.md` shows a notable new technique, it may be inserted near the top
+
+## Model architecture
+- [x] Mixture of Experts FFN with load-balancing loss — `llm/moe.py`
+- [x] QK-norm + logit soft-capping (OLMo 2 / Gemma 2 training stability) — `llm/stability.py`
+- [x] Sliding-window attention + rolling KV cache (Mistral / Gemma) — `llm/sliding_window.py`
+- [x] Multi-head Latent Attention — compressed KV cache (DeepSeek-V2/V3) — `llm/mla.py`
+- [x] Shared expert + aux-loss-free load balancing for MoE (DeepSeek-V3) — `llm/moe.py`
+- [x] YaRN / NTK RoPE scaling for longer context at inference — `llm/rope_scaling.py`
+- [x] MLA query compression + precomputed absorbed weights for faster decoding (follow-up to `llm/mla.py`)
+- [x] Gated attention: sigmoid output gate per head (Qwen3-Next, NeurIPS 2025 best paper) + attention-sink / massive-activation probes — `llm/gated_attention.py` (`attn_gate="headwise" | "elementwise"`)
+- [ ] Learned attention-sink logits per head (gpt-oss) — compare against gated attention with the probes from `llm/gated_attention.py`
+- [ ] Gated DeltaNet linear-attention layers in a hybrid 3:1 stack (Qwen3-Next, Kimi Linear) — constant-size recurrent state instead of a KV cache
+
+## Training
+- [x] Muon optimizer option for matrix weights — `llm/muon.py`
+- [x] Warmup-Stable-Decay (WSD) learning-rate schedule — `llm/schedules.py`
+- [x] Gradient checkpointing flag to save memory — `llm/checkpointing.py`
+- [x] Multi-GPU training with DistributedDataParallel (`torchrun`) — `llm/distributed.py`
+- [x] Multi-token prediction auxiliary head (DeepSeek-V3) — `llm/mtp.py`
+- [x] Speculative decoding using the MTP head as the draft (follow-up to `llm/mtp.py`) — `llm/speculative.py`
+
+## Inference
+- [x] Speculative decoding with a draft model — `llm/speculative.py` (`draft_speculative_stream`)
+- [x] Batched generation with padding + left-padded attention masks — `llm/batching.py`
+- [x] int4 group-wise quantization (GGUF Q4-style) — `llm/quantize.py` (`quantize_int4`)
+- [x] Prefix caching in the server for repeated system prompts — `llm/prefix_cache.py` (`--prefix-cache N`)
+
+## Fine-tuning & alignment
+- [x] GRPO reasoning on a 2-digit addition task — `llm/grpo.py`
+- [x] QLoRA: LoRA on top of the int8/int4/NF4 base model — `llm/qlora.py`
+- [x] Evaluation script: perplexity + small exact-match benchmark, results table in docs — `llm/evaluate.py`, `scripts/evaluate.py`
+
+## Apps & tooling
+- [x] RAG over local documents using the model's embeddings — `llm/rag.py` (dense + BM25 + hybrid RRF)
+- [x] Tool-calling agent loop over the OpenAI-compatible API — `llm/tools.py` (`tools` / `tool_calls` in `llm/serve.py`, `run_agent`, SFT on tool trajectories)
+- [x] Expose a tool as an MCP server (JSON-RPC over stdio) and call it from the agent loop (follow-up to `llm/tools.py`) — `llm/mcp.py` (`MCPServer`, `MCPClient`, `scripts/agent.py --mcp`)
+- [x] Multi-step agent: chained tool calls + learning to recover from tool errors (follow-up to `llm/tools.py`) — `llm/multistep.py` (`agent_dataset`, `inject_error`, `flaky_tools`, `corrupting_chat_fn`)
+- [x] Export weights to `safetensors` + a Hugging Face–style `config.json` — `llm/export.py` (`save_pretrained`, `load_pretrained`, `scripts/export_hf.py`)
+- [x] Hugging Face `tokenizer.json` for our byte-level BPE so `AutoTokenizer` loads the export too (follow-up to `llm/export.py`) — `llm/hf_tokenizer.py` (`save_hf_tokenizer`, `save_pretrained(..., hf_tokenizer=True)`, `scripts/export_hf.py --hf-tokenizer`)
+- [x] Google Colab notebook that runs the whole course on a free GPU — `notebooks/colab_course.ipynb` (+ `scripts/run_notebook.py`, a headless runner the tests use to execute it end to end)
+- [x] Multilingual tokenizer experiment (Arabic / French / English compression comparison) — `llm/multilingual.py` (`train_bpe`, `temperature_mix`, `parity`), `scripts/multilingual_tokenizer.py`
+- [x] Keep Arabic harakat / combining marks inside words in the split regex, opt-in, measured on vocalised text (follow-up to `llm/multilingual.py`) — `llm/tokenizer.py` (`split_pattern="marks"`, `marks_split_pattern`), `scripts/harakat_tokenizer.py`
