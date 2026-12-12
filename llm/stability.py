@@ -26,6 +26,7 @@ import math
 import torch
 import torch.nn.functional as F
 
+from .attention_sinks import softmax_with_sink
 from .sliding_window import attention_mask
 
 
@@ -38,7 +39,7 @@ def softcap(x: torch.Tensor, cap: float) -> torch.Tensor:
 
 def softcapped_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, cap: float,
                          dropout_p: float = 0.0, window: int = 0,
-                         mask: torch.Tensor | None = None) -> torch.Tensor:
+                         mask: torch.Tensor | None = None, sinks: torch.Tensor | None = None) -> torch.Tensor:
     """Causal attention with soft-capped scores (what Gemma 2 does).
 
     F.scaled_dot_product_attention can't apply a function between q·k and softmax, so this is the
@@ -51,13 +52,15 @@ def softcapped_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, cap:
     (only the last `window` of them when window > 0, see sliding_window.py).
     mask (optional, broadcastable to (B, H, T, S), True = may attend) replaces that causal mask,
     e.g. the key-padding mask of batched generation (see batching.py).
+    sinks (optional, (H,)) adds one learned virtual key per head to the softmax (gpt-oss, see
+    attention_sinks.py). cap <= 0 skips the soft-cap, so this is also the plain hand-written attention.
     """
     T, S = q.shape[2], k.shape[2]
     scores = (q @ k.transpose(-2, -1)) / math.sqrt(q.shape[-1])     # (B, H, T, S)
     scores = softcap(scores, cap)
     allowed = mask if mask is not None else attention_mask(T, S, window, device=q.device)
     scores = scores.masked_fill(~allowed, float("-inf"))
-    att = F.softmax(scores.float(), dim=-1).type_as(q)
+    att = softmax_with_sink(scores, sinks).type_as(q)
     if dropout_p > 0:
         att = F.dropout(att, p=dropout_p)
     return att @ v

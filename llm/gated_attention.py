@@ -74,10 +74,12 @@ def attention_probs(model, idx: torch.Tensor) -> list[torch.Tensor]:
     """Softmax attention weights of every layer, (B, H, T, T) each, for a full causal forward.
 
     Recomputes q and k from each Attention layer's input (captured with forward hooks), exactly as
-    Attention.forward does (QK-norm, RoPE, GQA, soft-cap); full causal attention only.
+    Attention.forward does (QK-norm, RoPE, GQA, soft-cap, learned sinks); full causal attention only.
+    With attn_sinks the rows sum to less than 1 (the rest went to the sink).
     """
     from .model import Attention, apply_rope   # imported here: model.py imports this module
     from .stability import softcap
+    from .attention_sinks import softmax_with_sink
     inputs: list[torch.Tensor] = []
     hooks = [b.attn.register_forward_hook(lambda m, a, out: inputs.append(a[0]))
              for b in model.blocks if isinstance(b.attn, Attention)]
@@ -103,7 +105,8 @@ def attention_probs(model, idx: torch.Tensor) -> list[torch.Tensor]:
         q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
         k = k.repeat_interleave(a.n_heads // a.n_kv, dim=1)
         scores = softcap(q @ k.transpose(-2, -1) / math.sqrt(a.hd), a.cfg.attn_softcap)
-        probs.append(scores.masked_fill(~causal, float("-inf")).softmax(-1))
+        sinks = a.sinks() if getattr(a, "sinks", None) is not None else None   # gpt-oss sinks, attention_sinks.py
+        probs.append(softmax_with_sink(scores.masked_fill(~causal, float("-inf")), sinks))
     return probs
 
 

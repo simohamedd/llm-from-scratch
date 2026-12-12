@@ -16,6 +16,7 @@ Components, each a small class you can read top to bottom:
   * optional multi-token prediction heads — extra training loss on tokens 2..D+1 ahead (cfg.mtp_depth, see mtp.py)
   * optional key-padding mask for batched generation of left-padded prompts (cache.key_valid, see batching.py)
   * optional sigmoid output gate on attention (cfg.attn_gate, Qwen3-Next, see gated_attention.py)
+  * optional learned attention-sink logit per head (cfg.attn_sinks, gpt-oss, see attention_sinks.py)
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .attention_sinks import make_sinks
 from .checkpointing import checkpoint, should_checkpoint
 from .config import ModelConfig
 from .gated_attention import make_gate
@@ -112,6 +114,8 @@ class Attention(nn.Module):
         self.k_norm = RMSNorm(self.hd) if cfg.qk_norm else None
         # gated attention: sigmoid(x·W_g) ⊙ attention output, before wo (None = off)
         self.gate = make_gate(cfg)
+        # learned attention sinks: one extra softmax logit per head with no value (None = off)
+        self.sinks = make_sinks(cfg)
 
     def forward(self, x, cos, sin, cache: KVCache | None = None):
         B, T, _ = x.shape
@@ -129,9 +133,10 @@ class Attention(nn.Module):
         v = v.repeat_interleave(rep, dim=1)
         # left-padded batch: causal/window mask AND "key is not a pad" (None otherwise)
         pad_mask = padded_attention_mask(T, k.shape[2], self.window, cache, device=x.device)
-        if self.cfg.attn_softcap > 0:   # hand-written attention (SDPA can't soft-cap scores)
-            y = softcapped_attention(q, k, v, self.cfg.attn_softcap, window=self.window,
-                                     dropout_p=self.dropout if self.training else 0.0, mask=pad_mask)
+        if self.cfg.attn_softcap > 0 or self.sinks is not None:   # hand-written attention (SDPA can't
+            y = softcapped_attention(q, k, v, self.cfg.attn_softcap, window=self.window,   # soft-cap or add a sink)
+                                     dropout_p=self.dropout if self.training else 0.0, mask=pad_mask,
+                                     sinks=None if self.sinks is None else self.sinks())
             return self._out(x, y)
         # causal mask is only needed when processing more than one new token
         is_causal = T > 1 and (cache is None or cache.length == T)
@@ -178,6 +183,8 @@ class Block(nn.Module):
         if cfg.mla_kv_rank > 0:
             if cfg.attn_gate:
                 raise NotImplementedError("attn_gate is not implemented for MLA (it would block the absorbed W_o)")
+            if cfg.attn_sinks:
+                raise NotImplementedError("attn_sinks is not implemented for MLA")
             from .mla import MLAttention   # imported here: mla.py builds on this module
             self.attn = MLAttention(cfg, layer_idx)
         else:

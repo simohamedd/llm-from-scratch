@@ -3,6 +3,27 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-12 — Learned attention sinks: one extra softmax logit per head (gpt-oss)
+- `llm/attention_sinks.py`: `SinkLogits` (one `(H,)` parameter per layer, init 0 = "softmax + 1"),
+  `softmax_with_sink` (append `s_h` as a virtual key with no value, softmax, drop the column; fully masked rows read
+  nothing instead of NaN), `sink_gate` (`sigmoid(logsumexp − s)` — a sink is a head-wise output gate with a fixed
+  input), probes `sink_logits` / `sink_mass`
+- `ModelConfig(attn_sinks=False)` (default off, existing models and their initial weights unchanged); sink models use
+  the hand-written attention in `stability.py` (`softcapped_attention(..., sinks=)`), so they work with KV cache /
+  sliding window / padding masks / QK-norm + soft-cap / `attn_gate`; `gated_attention.attention_probs` now includes the
+  sink; refused with MLA and by the HF export; `scripts/train.py --attn-sinks`; `scripts/attention_sink_experiment.py`
+  (none / sinks / headwise / sinks+headwise, `--seeds`, `--lr`, `--json`)
+- `tests/test_37_attention_sinks.py` (9 tests: defaults + parameter count + identical trunk init + refusals, sink
+  softmax math incl. s=0 = softmax+1 / s→−∞ = plain / fully masked row, sink = `y_plain · sigmoid(lse − s)`, cached
+  decoding = full forward for plain / QK-norm + soft-cap / sliding window / + headwise gate, very negative sinks =
+  plain model and recomputed probabilities reproduce the layer output, training + sink gradients);
+  full suite: 303 passed, 10 skipped (`tokenizers` / `transformers` not installed in this run)
+- Measured (nano, Tiny Shakespeare vocab 512, 400 steps, seeds 0 / 1): val loss plain 2.860 → sinks **2.862**
+  (+16 params) → headwise gate 2.829 → both 2.835. At lr 1e-2: plain 2.966, sinks 2.965, headwise 2.911; max residual
+  activation 166 / 165 plain, **189 / 284 with sinks**, 84 / 108 gated. Sinks take 2–4 % of attention mass (logits
+  0 → +0.35…+0.67), but there is no first-token sink to replace at this scale (0.005–0.012 vs 0.023 uniform), so at
+  this scale they do not help; ~12 % slower steps on CPU (no fused SDPA). Doc: `docs/advanced/attention-sinks.md`
+
 ## 2026-12-11 — Gated attention: a sigmoid gate on each head's attention output (Qwen3-Next)
 - Backlog was complete, so a notable recent technique was added to `ROADMAP.md` and built: Qiu et al., "Gated
   Attention for LLMs" (Qwen, NeurIPS 2025 best paper), used in Qwen3-Next. Two follow-ups queued (learned

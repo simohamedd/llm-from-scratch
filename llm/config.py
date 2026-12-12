@@ -46,6 +46,8 @@ class ModelConfig:
     mtp_weight: float = 0.3     # λ: loss = main + λ · mean MTP loss (DeepSeek-V3: 0.3, later 0.1)
     # Gated attention ("" = off). See llm/gated_attention.py
     attn_gate: str = ""         # "elementwise" (Qwen3-Next) or "headwise": sigmoid gate on the attention output
+    # Learned attention sinks (off by default). See llm/attention_sinks.py
+    attn_sinks: bool = False    # one extra softmax logit per head that attends to nothing (gpt-oss)
 
     @property
     def head_dim(self) -> int:

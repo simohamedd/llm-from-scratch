@@ -60,6 +60,8 @@ def main():
     ap.add_argument("--mtp-weight", type=float, default=0.3, help="weight λ of the MTP loss")
     ap.add_argument("--attn-gate", default="", choices=["", "headwise", "elementwise"],
                     help="sigmoid gate on the attention output (Qwen3-Next: elementwise)")
+    ap.add_argument("--attn-sinks", action="store_true",
+                    help="learned attention-sink logit per head (gpt-oss), see llm/attention_sinks.py")
     ap.add_argument("--backend", default=None, choices=[None, "gloo", "nccl"],
                     help="torchrun process-group backend (default: nccl on GPU, gloo on CPU)")
     a = ap.parse_args()
@@ -77,6 +79,7 @@ def main():
     cfg.grad_checkpoint, cfg.checkpoint_every = a.grad_checkpoint, a.checkpoint_every
     cfg.mtp_depth, cfg.mtp_weight = a.mtp_depth, a.mtp_weight
     cfg.attn_gate = a.attn_gate
+    cfg.attn_sinks = a.attn_sinks
     ds = TokenDataset.from_text_file(a.data, tok, cfg.context_length)
     model = GPT(cfg)
     tc = TrainConfig(max_steps=a.steps, batch_size=a.batch_size, lr=a.lr, compile=a.compile, optimizer=a.optimizer,

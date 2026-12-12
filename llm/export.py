@@ -190,6 +190,8 @@ def check_exportable(cfg: ModelConfig):
         problems.append("sliding-window attention")
     if cfg.attn_gate:
         problems.append("gated attention (attn_gate)")
+    if cfg.attn_sinks:
+        problems.append("learned attention sinks (attn_sinks)")
     if cfg.rope_scaling == "ntk" and cfg.rope_factor != 1.0:
         problems.append("static NTK-aware RoPE scaling (HF only has the *dynamic* variant)")
     if problems:
