@@ -48,6 +48,9 @@ class ModelConfig:
     attn_gate: str = ""         # "elementwise" (Qwen3-Next) or "headwise": sigmoid gate on the attention output
     # Learned attention sinks (off by default). See llm/attention_sinks.py
     attn_sinks: bool = False    # one extra softmax logit per head that attends to nothing (gpt-oss)
+    # Gated DeltaNet hybrid stack (0 = all attention). See llm/gated_deltanet.py
+    deltanet_ratio: int = 0     # N linear-attention layers per full-attention layer (Qwen3-Next, Kimi Linear: 3)
+    deltanet_conv: int = 4      # kernel of the short causal conv on q, k, v in DeltaNet layers
 
     @property
     def head_dim(self) -> int:

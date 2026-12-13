@@ -17,6 +17,8 @@ Components, each a small class you can read top to bottom:
   * optional key-padding mask for batched generation of left-padded prompts (cache.key_valid, see batching.py)
   * optional sigmoid output gate on attention (cfg.attn_gate, Qwen3-Next, see gated_attention.py)
   * optional learned attention-sink logit per head (cfg.attn_sinks, gpt-oss, see attention_sinks.py)
+  * optional Gated DeltaNet linear-attention layers in a hybrid N:1 stack (cfg.deltanet_ratio, Qwen3-Next,
+    see gated_deltanet.py) — a constant-size recurrent state instead of a growing KV cache
 """
 from __future__ import annotations
 
@@ -77,6 +79,8 @@ class KVCache:
         self.v: list[torch.Tensor | None] = [None] * n_layers
         self.windows = windows or [0] * n_layers
         self.seen = [0] * n_layers
+        # Gated DeltaNet layers only: (conv buffer, state S, tokens seen) instead of K/V (see gated_deltanet.py)
+        self.rec: list[tuple | None] = [None] * n_layers
         # batched generation only: (B, seen) bool, False = padding key. None = no padding (see batching.py)
         self.key_valid: torch.Tensor | None = None
 
@@ -180,7 +184,10 @@ class Block(nn.Module):
     def __init__(self, cfg: ModelConfig, layer_idx: int):
         super().__init__()
         self.norm1 = RMSNorm(cfg.d_model)
-        if cfg.mla_kv_rank > 0:
+        from .gated_deltanet import GatedDeltaNet, is_deltanet_layer   # imported here: it builds on this module
+        if is_deltanet_layer(cfg, layer_idx):
+            self.attn = GatedDeltaNet(cfg, layer_idx)
+        elif cfg.mla_kv_rank > 0:
             if cfg.attn_gate:
                 raise NotImplementedError("attn_gate is not implemented for MLA (it would block the absorbed W_o)")
             if cfg.attn_sinks:

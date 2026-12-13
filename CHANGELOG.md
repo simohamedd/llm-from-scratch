@@ -3,6 +3,31 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-13 — Gated DeltaNet: linear-attention layers in a hybrid 3:1 stack (Qwen3-Next, Kimi Linear)
+- `llm/gated_deltanet.py`: `recurrent_gated_delta_rule` (token-by-token reference: `S_t = α_t (I − β_t k_t k_tᵀ) S_{t−1}
+  + β_t k_t v_tᵀ`, `o_t = S_tᵀ q_t`), `chunk_gated_delta_rule` (chunks of 64: the intra-chunk corrections solve a unit
+  lower-triangular system with `torch.linalg.solve_triangular`, only the state is carried across chunks),
+  `causal_conv` (streaming depthwise conv), `GatedDeltaNet` (Qwen3-Next layout: fused qkv → short causal conv + SiLU →
+  L2-normed q/k → `log α = −exp(A_log)·softplus(a + dt_bias)`, `β = sigmoid(b)` → per-head RMSNorm × SiLU(z) → W_o,
+  no RoPE), `is_deltanet_layer`, `state_bytes`
+- `ModelConfig(deltanet_ratio=0, deltanet_conv=4)` (default off, existing models unchanged): N DeltaNet layers per
+  attention layer. `KVCache.rec` holds a fixed-size `(conv buffer, S)` per DeltaNet layer; cached decoding and
+  left-padded batched generation work (pads leave the state untouched); speculative rollback raises, the prefix cache
+  only reuses whole entries; refused by the HF export; MTP blocks stay attention; `scripts/train.py --deltanet-ratio`;
+  `scripts/deltanet_experiment.py` (attention / hybrid / deltanet / attention-wide control, `--seeds`, `--json`)
+- Backlog item split: the long-context / associative-recall evaluation and Kimi Delta Attention (channel-wise gate)
+  are queued as follow-ups in `ROADMAP.md`
+- `tests/test_38_gated_deltanet.py` (15 tests: defaults + layer layout + parameter count + export refusal, delta-rule
+  math by hand incl. exact recall, chunked = recurrent for chunk 1 / 4 / 7 / 64 incl. split sequences and gradients,
+  streaming conv, cached decoding = full forward for plain / conv 2 / sliding-window / gated attention layers,
+  padded batch = single rows, rollback refusal + prefix-cache reuse, constant state size, training + gate gradients);
+  full suite: 318 passed, 10 skipped (`tokenizers` / `transformers` not installed in this run)
+- Measured (nano, Tiny Shakespeare vocab 512, 400 steps, seeds 0 / 1): val loss attention 2.860 → hybrid 3:1
+  **2.769** (−0.092, +13 % params) → all DeltaNet **2.762** (−0.098); a parameter-matched wider-FFN attention control
+  only reaches 2.823 (−0.037). Better on both seeds. Inference cache at 32k tokens: 64 MiB → 16 MiB (hybrid) → 82 KiB
+  (all DeltaNet, constant). 2.4× / 2.9× slower steps on CPU (plain-PyTorch chunkwise form vs fused SDPA). The 128-token
+  context never tests long-range recall, which is the next item. Doc: `docs/advanced/gated-deltanet.md`
+
 ## 2026-12-12 — Learned attention sinks: one extra softmax logit per head (gpt-oss)
 - `llm/attention_sinks.py`: `SinkLogits` (one `(H,)` parameter per layer, init 0 = "softmax + 1"),
   `softmax_with_sink` (append `s_h` as a virtual key with no value, softmax, drop the column; fully masked rows read

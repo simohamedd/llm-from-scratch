@@ -62,6 +62,7 @@ def snapshot(cache: KVCache) -> KVCache:
     """A copy of the cache's bookkeeping that shares the (never mutated in place) K/V tensors."""
     snap = KVCache(len(cache.k), list(cache.windows))
     snap.k, snap.v, snap.seen = list(cache.k), list(cache.v), list(cache.seen)
+    snap.rec = list(cache.rec)             # Gated DeltaNet states are replaced, never mutated in place
     return snap
 
 
@@ -77,6 +78,7 @@ def cut_cache(cache: KVCache, length: int) -> KVCache:
     """A fresh cache holding only the first `length` positions (full-attention layers only)."""
     out = snapshot(cache)
     for layer in range(len(out.k)):
+        assert out.rec[layer] is None or length == out.seen[layer], "can't cut a recurrent (DeltaNet) state"
         if out.k[layer] is not None:
             assert out.windows[layer] == 0 or length == out.seen[layer], "can't cut a rolling buffer"
             out.k[layer] = out.k[layer][:, :, :length]
@@ -94,7 +96,8 @@ class PrefixCache:
         self.stats = PrefixCacheStats()
         self.lock = threading.Lock()
         self.local = threading.local()   # .last_reused: tokens reused by this thread's latest prefill
-        self.rolling = any(w > 0 for w in model.new_cache().windows)   # any sliding-window layer?
+        self.rolling = (any(w > 0 for w in model.new_cache().windows)   # any sliding-window layer
+                        or getattr(model.cfg, "deltanet_ratio", 0) > 0)  # or recurrent DeltaNet state?
 
     def lookup(self, ids: list[int]) -> tuple[KVCache, int]:
         """Return (cache, n): a cache already holding ids[:n]; the caller prefills ids[n:] on top."""

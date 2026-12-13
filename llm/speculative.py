@@ -111,6 +111,9 @@ def accept_or_resample(p: torch.Tensor, q: torch.Tensor, draft: int, greedy: boo
 def truncate_cache(cache: KVCache, length: int, layers=None):
     """Forget everything after the first `length` positions (rejected drafts) in the given layers."""
     for layer in (range(len(cache.k)) if layers is None else layers):
+        if cache.rec[layer] is not None and length < cache.seen[layer]:
+            raise NotImplementedError("speculative decoding needs to roll the cache back, which a Gated DeltaNet "
+                                      "recurrent state can't do (deltanet_ratio > 0)")
         if cache.k[layer] is not None:
             cache.k[layer] = cache.k[layer][:, :, :length]
             cache.v[layer] = cache.v[layer][:, :, :length]
