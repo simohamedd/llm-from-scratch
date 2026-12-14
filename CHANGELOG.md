@@ -3,6 +3,29 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-14 — Recall and long-context evaluation: attention vs Gated DeltaNet hybrid vs all DeltaNet
+- `llm/recall.py`: `mqar_batch` (Zoology multi-query associative recall: N key-value pairs, then noise with
+  "k v" queries in random slots; only the value after each query key is scored, −100 elsewhere; queries drawn with
+  replacement because asking every pair once let attention answer the last queries by elimination — 100 % on the
+  4th query, 32 % on the 1st, no induction head), `MQARDataset` (the `.batch()` interface `llm.trainer.train` uses),
+  `recall_accuracy` (exact argmax recall, any length), `ensure_length` (grows the plain RoPE table so models run past
+  their training length), `lm_loss_by_length` (next-token loss on 1× / 2× / 4× windows of real text)
+- `scripts/recall_experiment.py mqar | lm` (attention / hybrid 3:1 / all DeltaNet, `--seeds`, `--json`). MQAR
+  default lr 1e-3: at 3e-3 the attention model stayed near the guess-among-stored-values level (33 % at 1,500 steps)
+- `tests/test_39_recall.py` (6 tests: task layout + targets = stored values + noise elsewhere, reproducible train/val
+  generators, accuracy at 5× the training length for attention and hybrid, `ensure_length` leaves short-sequence
+  outputs unchanged, an oracle lookup scores 100 %, a 2-layer attention model learns 4-pair MQAR > 60 % on CPU);
+  full suite: 324 passed, 10 skipped (`tokenizers` / `transformers` not installed in this run)
+- Measured, MQAR (4 layers, d_model 64, 2 heads × 32 dims, trained at length 64 with 8 pairs, 2,000 steps, seeds
+  0 / 1): at the training length attention 100 %, hybrid 99.5 %, all DeltaNet 99.9 %. At 2× / 4× / 8× the length
+  attention drops to 94 % / 84 % / **54 %**; hybrid and all DeltaNet stay at **≥ 99.9 %** at 8×. With 16 / 32 pairs
+  (32 = d_k) in 2× / 4× longer sequences: hybrid 94.8 % / **64.9 %**, all DeltaNet 93.5 % / 61.7 % (hybrid ahead on
+  both seeds at 32 pairs, mixed at 16), attention 64.5 % / 20.6 % (confounded by the longer sequence)
+- Measured, Tiny Shakespeare (nano, vocab 512, trained at context 128, 400 steps, seed 0), val loss at 128 / 256 /
+  512 tokens: attention 2.878 / 3.055 / **3.484** (+0.61 at 4×), hybrid 2.755 / 2.712 / 2.711, all DeltaNet
+  2.754 / 2.730 / 2.713 (more context helps, nothing breaks). Small models and short runs: the method carries over,
+  the exact margins may not. Doc: `docs/advanced/recall-eval.md`
+
 ## 2026-12-13 — Gated DeltaNet: linear-attention layers in a hybrid 3:1 stack (Qwen3-Next, Kimi Linear)
 - `llm/gated_deltanet.py`: `recurrent_gated_delta_rule` (token-by-token reference: `S_t = α_t (I − β_t k_t k_tᵀ) S_{t−1}
   + β_t k_t v_tᵀ`, `o_t = S_tᵀ q_t`), `chunk_gated_delta_rule` (chunks of 64: the intra-chunk corrections solve a unit

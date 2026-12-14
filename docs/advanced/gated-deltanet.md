@@ -115,8 +115,9 @@ What this shows, honestly:
   and the decaying memory give a strong recency bias that attention has to learn from scratch in 400 steps.
 - **All-DeltaNet ≈ hybrid here**, and is even slightly better. Do not read too much into that. The point of the
   attention layer is exact recall over *long* distances (copying a name from 5,000 tokens back), and a 128-token
-  Shakespeare window never asks for it. Testing that is the next roadmap item (long-context evaluation and a
-  synthetic associative-recall task).
+  Shakespeare window never asks for it. That is tested in [Recall & long-context evaluation](recall-eval.md):
+  all three solve associative recall at the training length, only attention degrades past it, and the hybrid's
+  attention layer helps a little once the pairs outnumber the state's dimensions.
 - **Cost on CPU: 2.4× (hybrid) and 2.9× (all DeltaNet) slower steps.** The chunkwise form here is plain PyTorch:
   a triangular solve, a few small matmuls and a Python loop over chunks, against fused SDPA for attention. Real
   implementations use Triton kernels (flash-linear-attention), and at long context the comparison flips: attention

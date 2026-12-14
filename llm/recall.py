@@ -1,0 +1,129 @@
+"""Recall and long-context evaluation — can a model look things up, and does it still work past its training length?
+
+Validation loss on ordinary text says little about *recall*: most next tokens can be guessed from the
+last few words. The gap between softmax attention and linear-attention / state-space layers shows
+up on tasks where the answer was written once, far back, and must be retrieved exactly. The
+standard probe is **multi-query associative recall (MQAR)** from Zoology (Arora et al., 2023):
+
+    k₁ v₁ k₂ v₂ … k_N v_N   noise noise  k₇ v₇  noise  k₂ v₂  noise …
+    └──── N key-value pairs ───┘          └─ queries: after each key, predict its value ─┘
+
+Only the value after a *query* key is scored (targets −100 elsewhere), so a model can only get it
+right by recalling the pair from the start of the sequence. Softmax attention can do this with one
+induction-style head at any distance it has learned to handle; a linear-attention layer must keep
+all N associations in its fixed d_k × d_v state S, so its accuracy drops once N gets close to its
+capacity (and the delta rule's overwrite + decay decide how gracefully).
+
+Two kinds of stress test, both evaluated on a model trained at one length L with N pairs:
+  * **longer sequences** (more noise between the pairs and the queries) — the attention layers see
+    RoPE positions they never trained on; DeltaNet layers have no positions but must hold S longer;
+  * **more pairs** at the same length — memory capacity.
+
+`lm_loss_by_length` is the matching check on real text: next-token loss on windows of 1×, 2×, 4×
+the training context (the loss should not blow up if a model generalises past its training length).
+
+Vocabulary layout of the MQAR task: [0, n_noise) noise, then n_keys keys, then n_values values.
+"""
+from __future__ import annotations
+
+import torch
+
+
+def mqar_vocab_size(n_keys: int = 64, n_values: int = 64, n_noise: int = 16) -> int:
+    return n_noise + n_keys + n_values
+
+
+def mqar_batch(batch_size: int, seq_len: int, n_pairs: int, n_keys: int = 64, n_values: int = 64,
+               n_noise: int = 16, n_queries: int | None = None, generator: torch.Generator | None = None):
+    """Sample an MQAR batch. Returns (x, y): (B, seq_len) inputs and next-token targets.
+
+    The first 2·n_pairs tokens are the pairs (distinct keys, random values). The rest is random noise
+    with n_queries (default: n_pairs) queried pairs "k v" dropped in at random, non-overlapping slots.
+    Queried pairs are drawn *with replacement*: if every pair were asked exactly once, a model could
+    answer the last queries by elimination ("the one value not asked yet") without any recall.
+    y[t] is the value at the position of each query key, −100 everywhere else.
+    """
+    n_queries = n_pairs if n_queries is None else n_queries
+    assert n_pairs <= n_keys, "need a distinct key per pair"
+    slots = (seq_len - 2 * n_pairs) // 2                       # room for 2-token "k v" queries after the pairs
+    assert slots >= n_queries, f"seq_len={seq_len} too short for {n_pairs} pairs + {n_queries} queries"
+    g = generator
+    key0, val0 = n_noise, n_noise + n_keys
+    x = torch.randint(n_noise, (batch_size, seq_len), generator=g)            # noise everywhere to start
+    y = torch.full((batch_size, seq_len), -100, dtype=torch.long)
+    for b in range(batch_size):
+        keys = key0 + torch.randperm(n_keys, generator=g)[:n_pairs]
+        vals = val0 + torch.randint(n_values, (n_pairs,), generator=g)
+        x[b, 0:2 * n_pairs:2], x[b, 1:2 * n_pairs:2] = keys, vals
+        which = torch.randint(n_pairs, (n_queries,), generator=g)              # which pairs get asked about
+        where = 2 * n_pairs + 2 * torch.randperm(slots, generator=g)[:n_queries]
+        x[b, where], x[b, where + 1] = keys[which], vals[which]
+        y[b, where] = vals[which]                                              # predict v right after seeing k
+    return x, y
+
+
+class MQARDataset:
+    """Endless MQAR batches with the `.batch(split, batch_size, device)` interface `llm.trainer.train` uses.
+
+    "train" and "val" draw from separate generators, so a run is reproducible from `seed`.
+    """
+
+    def __init__(self, seq_len: int = 128, n_pairs: int = 8, n_keys: int = 64, n_values: int = 64,
+                 n_noise: int = 16, seed: int = 0):
+        self.T, self.kw = seq_len, dict(n_pairs=n_pairs, n_keys=n_keys, n_values=n_values, n_noise=n_noise)
+        self.gens = {"train": torch.Generator().manual_seed(seed), "val": torch.Generator().manual_seed(seed + 10**6)}
+        self.vocab_size = mqar_vocab_size(n_keys, n_values, n_noise)
+
+    def batch(self, split: str, batch_size: int, device: str = "cpu"):
+        x, y = mqar_batch(batch_size, self.T, generator=self.gens[split], **self.kw)
+        return x.to(device), y.to(device)
+
+
+def ensure_length(model, seq_len: int):
+    """Make the RoPE table long enough for seq_len (keeps the model's scaling settings; plain RoPE by default)."""
+    if seq_len > model.rope_cos.shape[0]:
+        model.set_rope_scaling(model.cfg.rope_scaling, model.cfg.rope_factor, max_len=seq_len)
+    return model
+
+
+@torch.no_grad()
+def recall_accuracy(model, seq_len: int, n_pairs: int, n_batches: int = 4, batch_size: int = 32, seed: int = 123,
+                    **task) -> float:
+    """Fraction of query values the model predicts exactly (argmax), on fresh MQAR sequences of seq_len."""
+    was_training = model.training
+    model.eval()
+    ensure_length(model, seq_len)
+    g = torch.Generator().manual_seed(seed)
+    device = next(model.parameters()).device
+    hit = total = 0
+    for _ in range(n_batches):
+        x, y = mqar_batch(batch_size, seq_len, n_pairs, generator=g, **task)
+        logits, _ = model(x.to(device), all_logits=True)
+        mask = y.to(device) != -100
+        hit += (logits.argmax(-1)[mask] == y.to(device)[mask]).sum().item()
+        total += mask.sum().item()
+    model.train(was_training)
+    return hit / total
+
+
+@torch.no_grad()
+def lm_loss_by_length(model, ids: torch.Tensor, lengths, n_windows: int = 32, batch_size: int = 8,
+                      seed: int = 0) -> dict[int, float]:
+    """Next-token loss on n_windows random windows of each length from a 1-D token tensor (same starts for all models)."""
+    was_training = model.training
+    model.eval()
+    device = next(model.parameters()).device
+    out = {}
+    for n in lengths:
+        ensure_length(model, n)
+        g = torch.Generator().manual_seed(seed)
+        starts = torch.randint(len(ids) - n - 1, (n_windows,), generator=g)
+        total = 0.0
+        for i in range(0, n_windows, batch_size):
+            s = starts[i:i + batch_size]
+            x = torch.stack([ids[j:j + n] for j in s]).to(device)
+            y = torch.stack([ids[j + 1:j + 1 + n] for j in s]).to(device)
+            total += model(x, y)[1].item() * len(s)
+        out[n] = total / n_windows
+    model.train(was_training)
+    return out

@@ -21,7 +21,7 @@ Rules for every item:
 - [x] Gated attention: sigmoid output gate per head (Qwen3-Next, NeurIPS 2025 best paper) + attention-sink / massive-activation probes — `llm/gated_attention.py` (`attn_gate="headwise" | "elementwise"`)
 - [x] Learned attention-sink logits per head (gpt-oss) — compare against gated attention with the probes from `llm/gated_attention.py` — `llm/attention_sinks.py` (`attn_sinks=True`)
 - [x] Gated DeltaNet linear-attention layers in a hybrid 3:1 stack (Qwen3-Next, Kimi Linear) — constant-size recurrent state instead of a KV cache — `llm/gated_deltanet.py` (`deltanet_ratio=3`; chunkwise + recurrent delta rule, short conv, recurrent-state cache, padded batches)
-- [ ] Long-context and recall evaluation of the DeltaNet hybrid (follow-up to `llm/gated_deltanet.py`): a synthetic multi-query associative-recall task + eval past the training length — attention vs hybrid 3:1 vs all-DeltaNet
+- [x] Long-context and recall evaluation of the DeltaNet hybrid (follow-up to `llm/gated_deltanet.py`): a synthetic multi-query associative-recall task + eval past the training length — attention vs hybrid 3:1 vs all-DeltaNet — `llm/recall.py` (`mqar_batch`, `MQARDataset`, `recall_accuracy`, `lm_loss_by_length`), `scripts/recall_experiment.py`
 - [ ] Kimi Delta Attention: channel-wise decay gate in the chunkwise delta rule (Kimi Linear) — follow-up to `llm/gated_deltanet.py`
 
 ## Training
