@@ -31,7 +31,9 @@ from llm.recall import MQARDataset, lm_loss_by_length, recall_accuracy  # noqa: 
 from llm.tokenizer import BPETokenizer  # noqa: E402
 from llm.trainer import TrainConfig, train  # noqa: E402
 
-RATIOS = {"attention": 0, "hybrid": 3, "deltanet": 99}
+RATIOS = {"attention": 0, "hybrid": 3, "deltanet": 99, "kda-hybrid": 3, "kda": 99}
+# "kda-*": the same stacks with Kimi Delta Attention's per-channel decay gate (llm/kda.py)
+GATES = {"kda-hybrid": "channel", "kda": "channel"}
 
 
 def fit(model, ds, a, seed, out):
@@ -49,7 +51,8 @@ def run_mqar(a):
         for kind in a.variants:
             ds = MQARDataset(a.seq_len, a.pairs, seed=seed, **task)
             cfg = ModelConfig(vocab_size=ds.vocab_size, d_model=a.d_model, n_layers=4, n_heads=a.d_model // 32,
-                              n_kv_heads=1, context_length=a.seq_len, deltanet_ratio=RATIOS[kind])
+                              n_kv_heads=1, context_length=a.seq_len, deltanet_ratio=RATIOS[kind],
+                              deltanet_gate=GATES.get(kind, "head"))
             torch.manual_seed(seed)
             model = GPT(cfg)
             secs = fit(model, ds, a, seed, "checkpoints/recall_experiment")
@@ -71,7 +74,8 @@ def run_lm(a):
     rows = []
     for seed in a.seeds:
         for kind in a.variants:
-            cfg = ModelConfig(**{**cfg0.to_dict(), "vocab_size": tok.vocab_size, "deltanet_ratio": RATIOS[kind]})
+            cfg = ModelConfig(**{**cfg0.to_dict(), "vocab_size": tok.vocab_size, "deltanet_ratio": RATIOS[kind],
+                               "deltanet_gate": GATES.get(kind, "head")})
             torch.manual_seed(seed)
             model = GPT(cfg)
             secs = fit(model, ds, a, seed, "checkpoints/recall_experiment")
@@ -85,7 +89,7 @@ def run_lm(a):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("task", choices=["mqar", "lm"])
-    ap.add_argument("--variants", nargs="+", default=list(RATIOS), choices=list(RATIOS))
+    ap.add_argument("--variants", nargs="+", default=["attention", "hybrid", "deltanet"], choices=list(RATIOS))
     ap.add_argument("--seeds", type=int, nargs="+", default=[0])
     ap.add_argument("--steps", type=int, default=None, help="default: 2000 (mqar) / 400 (lm)")
     ap.add_argument("--batch-size", type=int, default=32)

@@ -131,6 +131,7 @@ What this shows, honestly:
    Does one attention layer fix it?
 2. **Kimi Delta Attention.** Make `α` channel-wise: `log α` of shape `(B, H, T, d_k)` instead of `(B, H, T)`. In the
    chunk form, `γ_t/γ_j` becomes a per-channel ratio, so it moves *inside* the `k·k` and `q·k` products. Does it help?
+   (Built and measured in [Kimi Delta Attention](kda.md): `deltanet_gate="channel"`.)
 3. **No conv / no gate / no delta.** Ablate `deltanet_conv=1`, fix `α = 1` (DeltaNet), and replace the delta rule with
    plain `S += k vᵀ` (linear attention). Which piece matters most at this scale?
 4. **State checkpoints for speculative decoding.** Make `truncate_cache` work by storing `S` after every token of a

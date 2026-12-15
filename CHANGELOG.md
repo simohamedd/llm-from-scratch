@@ -3,6 +3,28 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-15 — Kimi Delta Attention: a decay gate per key channel in the delta rule (Kimi Linear)
+- `llm/kda.py`: `chunk_kda` (chunkwise delta rule with `log α` of shape `(B, H, T, d_k)`: the in-chunk decay
+  `exp(Γ_t − Γ_j)` moves inside the `k·k` / `q·k` products, built as an explicit masked `(C × C × d_k)` tensor —
+  every exponent ≤ 0, so no overflow — and both products come from one matmul; 16-token chunks, since chunk 64 was
+  9× slower on CPU), `KimiDeltaAttention` (subclass of `GatedDeltaNet`: β projection + low-rank channel gate
+  d_model → head_dim → H·d_k, `log α = −exp(A_log[h])·softplus(f(x) + dt_bias[h, c])`; conv, q/k norm, output gate,
+  recurrent cache and padded batches inherited), `channel_decay_stats` (mean α, channel spread, slowest / fastest
+  memory length per layer)
+- `ModelConfig(deltanet_gate="head")` (default unchanged; `"channel"` = KDA); `recurrent_gated_delta_rule` accepts a
+  per-channel gate; `GatedDeltaNet.delta_rule` hook; `scripts/train.py --deltanet-gate`; `kda-hybrid` / `kda` variants
+  in `scripts/deltanet_experiment.py` and `scripts/recall_experiment.py` (opt-in, defaults unchanged)
+- `tests/test_40_kda.py` (12 tests: layout + parameter count + same state size + bad-gate refusal, one step by hand
+  `S = (I − βkkᵀ) Diag(α) S0 + βkvᵀ`, chunked = recurrent for chunk 1 / 4 / 7 / 64 incl. split sequences and gradients
+  of q / k / v / gate, equal channels = Gated DeltaNet, cached decoding = full forward, padded batch = single rows,
+  rollback refusal, training + gate gradients + decay stats); full suite: 336 passed, 10 skipped (`tokenizers` /
+  `transformers` not installed in this run)
+- Measured (nano, Tiny Shakespeare vocab 512, 400 steps, seeds 0 / 1): all DeltaNet 2.7592 / 2.7648 → all KDA
+  **2.7406 / 2.7452** (−0.019 on both seeds, best model in the table, +3.3 % params); hybrid 3:1 2.7645 / 2.7730 →
+  KDA hybrid 2.7790 / 2.7438 (mixed, −0.007 mean, within noise); attention 2.860. Steps 1.4× slower than head-wise
+  DeltaNet on CPU, same inference state size. An MQAR capacity comparison is left as an exercise (≈ 30 min / seed).
+  Next backlog item queued: two-level chunking + Kimi's low-rank sigmoid output gate. Doc: `docs/advanced/kda.md`
+
 ## 2026-12-14 — Recall and long-context evaluation: attention vs Gated DeltaNet hybrid vs all DeltaNet
 - `llm/recall.py`: `mqar_batch` (Zoology multi-query associative recall: N key-value pairs, then noise with
   "k v" queries in random slots; only the value after each query key is scored, −100 elsewhere; queries drawn with

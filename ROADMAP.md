@@ -22,7 +22,8 @@ Rules for every item:
 - [x] Learned attention-sink logits per head (gpt-oss) — compare against gated attention with the probes from `llm/gated_attention.py` — `llm/attention_sinks.py` (`attn_sinks=True`)
 - [x] Gated DeltaNet linear-attention layers in a hybrid 3:1 stack (Qwen3-Next, Kimi Linear) — constant-size recurrent state instead of a KV cache — `llm/gated_deltanet.py` (`deltanet_ratio=3`; chunkwise + recurrent delta rule, short conv, recurrent-state cache, padded batches)
 - [x] Long-context and recall evaluation of the DeltaNet hybrid (follow-up to `llm/gated_deltanet.py`): a synthetic multi-query associative-recall task + eval past the training length — attention vs hybrid 3:1 vs all-DeltaNet — `llm/recall.py` (`mqar_batch`, `MQARDataset`, `recall_accuracy`, `lm_loss_by_length`), `scripts/recall_experiment.py`
-- [ ] Kimi Delta Attention: channel-wise decay gate in the chunkwise delta rule (Kimi Linear) — follow-up to `llm/gated_deltanet.py`
+- [x] Kimi Delta Attention: channel-wise decay gate in the chunkwise delta rule (Kimi Linear) — follow-up to `llm/gated_deltanet.py` — `llm/kda.py` (`deltanet_gate="channel"`, `chunk_kda`, `KimiDeltaAttention`, `channel_decay_stats`)
+- [ ] Faster Kimi Delta Attention: two-level chunking (16-token sub-chunks inside 64-token chunks, decay factored around sub-chunk boundaries) + Kimi Linear's low-rank sigmoid output gate — follow-up to `llm/kda.py`
 
 ## Training
 - [x] Muon optimizer option for matrix weights — `llm/muon.py`

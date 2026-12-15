@@ -18,7 +18,8 @@ Components, each a small class you can read top to bottom:
   * optional sigmoid output gate on attention (cfg.attn_gate, Qwen3-Next, see gated_attention.py)
   * optional learned attention-sink logit per head (cfg.attn_sinks, gpt-oss, see attention_sinks.py)
   * optional Gated DeltaNet linear-attention layers in a hybrid N:1 stack (cfg.deltanet_ratio, Qwen3-Next,
-    see gated_deltanet.py) — a constant-size recurrent state instead of a growing KV cache
+    see gated_deltanet.py) — a constant-size recurrent state instead of a growing KV cache;
+    cfg.deltanet_gate="channel" gives them a per-channel decay gate (Kimi Delta Attention, see kda.py)
 """
 from __future__ import annotations
 
@@ -186,7 +187,13 @@ class Block(nn.Module):
         self.norm1 = RMSNorm(cfg.d_model)
         from .gated_deltanet import GatedDeltaNet, is_deltanet_layer   # imported here: it builds on this module
         if is_deltanet_layer(cfg, layer_idx):
-            self.attn = GatedDeltaNet(cfg, layer_idx)
+            if cfg.deltanet_gate not in ("head", "channel"):
+                raise ValueError(f"deltanet_gate must be 'head' or 'channel', got {cfg.deltanet_gate!r}")
+            if cfg.deltanet_gate == "channel":
+                from .kda import KimiDeltaAttention   # per-channel decay gate (Kimi Linear)
+                self.attn = KimiDeltaAttention(cfg, layer_idx)
+            else:
+                self.attn = GatedDeltaNet(cfg, layer_idx)
         elif cfg.mla_kv_rank > 0:
             if cfg.attn_gate:
                 raise NotImplementedError("attn_gate is not implemented for MLA (it would block the absorbed W_o)")

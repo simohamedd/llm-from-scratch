@@ -51,6 +51,7 @@ class ModelConfig:
     # Gated DeltaNet hybrid stack (0 = all attention). See llm/gated_deltanet.py
     deltanet_ratio: int = 0     # N linear-attention layers per full-attention layer (Qwen3-Next, Kimi Linear: 3)
     deltanet_conv: int = 4      # kernel of the short causal conv on q, k, v in DeltaNet layers
+    deltanet_gate: str = "head"  # decay gate: "head" (Gated DeltaNet) or "channel" (Kimi Delta Attention, llm/kda.py)
 
     @property
     def head_dim(self) -> int:

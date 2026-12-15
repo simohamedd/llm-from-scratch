@@ -64,6 +64,8 @@ def main():
                     help="learned attention-sink logit per head (gpt-oss), see llm/attention_sinks.py")
     ap.add_argument("--deltanet-ratio", type=int, default=0,
                     help="hybrid stack: N Gated DeltaNet layers per attention layer, e.g. 3 (Qwen3-Next), see llm/gated_deltanet.py")
+    ap.add_argument("--deltanet-gate", default="head", choices=["head", "channel"],
+                    help="DeltaNet decay gate: per head (Gated DeltaNet) or per key channel (Kimi Delta Attention, llm/kda.py)")
     ap.add_argument("--backend", default=None, choices=[None, "gloo", "nccl"],
                     help="torchrun process-group backend (default: nccl on GPU, gloo on CPU)")
     a = ap.parse_args()
@@ -83,6 +85,7 @@ def main():
     cfg.attn_gate = a.attn_gate
     cfg.attn_sinks = a.attn_sinks
     cfg.deltanet_ratio = a.deltanet_ratio
+    cfg.deltanet_gate = a.deltanet_gate
     ds = TokenDataset.from_text_file(a.data, tok, cfg.context_length)
     model = GPT(cfg)
     tc = TrainConfig(max_steps=a.steps, batch_size=a.batch_size, lr=a.lr, compile=a.compile, optimizer=a.optimizer,

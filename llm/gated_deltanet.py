@@ -55,13 +55,15 @@ def is_deltanet_layer(cfg, layer_idx: int) -> bool:
 def recurrent_gated_delta_rule(q, k, v, g, beta, state=None):
     """Token-by-token reference. q, k: (B, H, T, Dk); v: (B, H, T, Dv); g = log α, beta: (B, H, T).
 
+    g may also be (B, H, T, Dk): one decay per key channel (Kimi Delta Attention, see kda.py).
     Returns (o: (B, H, T, Dv), final state S: (B, H, Dk, Dv)).
     """
     B, H, T, Dk = k.shape
     S = q.new_zeros(B, H, Dk, v.shape[-1]) if state is None else state
     outs = []
     for t in range(T):
-        S = S * g[:, :, t].exp()[..., None, None]                              # forget: α S
+        a = g[:, :, t].exp()
+        S = S * (a[..., None, None] if a.dim() == 2 else a[..., None])         # forget: α S (or Diag(α) S)
         kt = k[:, :, t]
         u = beta[:, :, t, None] * (v[:, :, t] - torch.einsum("bhk,bhkv->bhv", kt, S))   # β (v − Sᵀk)
         S = S + kt[..., :, None] * u[..., None, :]                              # write the correction
@@ -121,6 +123,7 @@ class GatedDeltaNet(nn.Module):
 
     window = 0                                 # KVCache bookkeeping: not a sliding-window layer
     chunk_size = 64
+    delta_rule = staticmethod(chunk_gated_delta_rule)   # the chunked kernel (kda.py swaps in a per-channel one)
 
     def __init__(self, cfg, layer_idx: int):
         super().__init__()
@@ -168,8 +171,8 @@ class GatedDeltaNet(nn.Module):
         g, beta = self.gates(x)
         if valid is not None:                 # pad step: α = 1, β = 0 → S unchanged
             m = valid[:, None, :].float()
-            g, beta = g * m, beta * m
-        o, S = chunk_gated_delta_rule(q, k, v.float(), g, beta, S, self.chunk_size)
+            g, beta = g * (m if g.dim() == 3 else m[..., None]), beta * m
+        o, S = self.delta_rule(q, k, v.float(), g, beta, S, self.chunk_size)
         if cache is not None:
             cache.seen[self.layer_idx] += T
             cache.rec[self.layer_idx] = (conv_buf, S, cache.seen[self.layer_idx])
