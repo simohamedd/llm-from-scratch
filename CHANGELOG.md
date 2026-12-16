@@ -3,6 +3,28 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-16 — Two-level chunks for Kimi Delta Attention (64-token chunks, no overflow)
+- `llm/kda.py`: `chunk_kda_two_level` (64-token chunks split into 16-token sub-chunks: explicit per-channel decay
+  tensor inside a sub-chunk, `exp(Γ_t − Γ_j) = exp(Γ_t − Γ_s)·exp(Γ_s − Γ_j)` around the earlier sub-chunk's end `s`
+  between them — both factors ≤ 1, so the 6 off-diagonal blocks are plain matmuls and nothing overflows);
+  `chunk_kda` refactored into shared helpers `_split_chunks` / `_pairwise_explicit` / `_scan_chunks` (same results)
+- `ModelConfig(kda_chunk="flat")` (default unchanged; `"two_level"` swaps the kernel, no parameter change),
+  `scripts/train.py --kda-chunk`, `kda-2l` variant in `scripts/deltanet_experiment.py`, new
+  `scripts/kda_kernel_benchmark.py`
+- `tests/test_41_kda_two_level.py` (10 tests: off-diagonal blocks = explicit tensor for sub-chunks 1 / 4 / 8 / 16,
+  kernel = token loop = flat kernel for chunk/sub 64/16, 16/4, 20/6, 7/3, 1/1, 128/32 incl. split sequences,
+  gradients of q / k / v / gate, decay up to e⁻⁴⁰ per token stays finite and exact, model flag gives the same logits
+  and cached decoding, bad flag refused); full suite: 346 passed, 10 skipped (`tokenizers` / `transformers` not
+  installed in this run)
+- Measured, kernel (4 heads × 32 dims, CPU 2 cores, fwd+bwd): 32×128 0.120 → 0.126 s (0.95×), 8×512 0.160 → 0.145 s
+  (1.10×), 2×2048 0.296 → **0.198 s (1.50×)**; forward alone not faster. Nano all-KDA training at context 128: 408 →
+  443 s (8 % slower) — it only pays off on long sequences
+- Measured, noise floor (nano all-KDA, 400 steps, seed 0, same weights and data): four exactly-equivalent kernels
+  (flat C=16 / C=8, two-level sub 16 / 32) end at 2.7406 / 2.7671 / 2.7668 / 2.7572 — a **0.026** spread from float
+  rounding alone, larger than yesterday's −0.019 all-KDA vs all-DeltaNet gap, which `docs/advanced/kda.md` now flags
+  as within noise. Backlog: the KDA item is split; Kimi's low-rank sigmoid output gate is next, to be judged against
+  this noise floor. Doc: `docs/advanced/kda-two-level.md`
+
 ## 2026-12-15 — Kimi Delta Attention: a decay gate per key channel in the delta rule (Kimi Linear)
 - `llm/kda.py`: `chunk_kda` (chunkwise delta rule with `log α` of shape `(B, H, T, d_k)`: the in-chunk decay
   `exp(Γ_t − Γ_j)` moves inside the `k·k` / `q·k` products, built as an explicit masked `(C × C × d_k)` tensor —

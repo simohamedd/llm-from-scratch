@@ -86,7 +86,8 @@ batch 32, lr 3e-3, AdamW + cosine, CPU (2 cores), seeds 0 and 1. Validation loss
 
 What this shows, honestly:
 - **All-KDA beats all-DeltaNet on both seeds, by 0.019 nats**, and is the best model in the table. The seed spread
-  of each variant is ~0.005, so the gap is real at this scale. Part of it may be the extra parameters (+3.3 %): the
+  of each variant is ~0.005, but *(update, 2026-12-16)* four exactly-equivalent KDA kernels trained from the same
+  seed spread over 0.026 ([Two-level KDA chunks](kda-two-level.md)), so this gap is within the noise floor. Part of it may be the extra parameters (+3.3 %): the
   parameter-matched control in [Gated DeltaNet](gated-deltanet.md) bought −0.037 with +12 %, so roughly −0.01 could
   be size alone. The gain per parameter is still better than a wider FFN.
 - **In the 3:1 hybrid the per-channel gate is a wash**: one seed better, one worse, mean −0.007, smaller than the
@@ -107,7 +108,9 @@ What this shows, honestly:
    Kimi Linear. Does it change the loss? The parameter count?
 3. **Faster chunks.** Implement the two-level scheme: inside each 16-token sub-chunk use the explicit pairwise decay,
    between sub-chunks of a 64-token chunk factor `exp(Γ_t − Γ_j) = exp(Γ_t − Γ_s) · exp(Γ_s − Γ_j)` around the
-   sub-chunk boundary `s` (both factors ≤ 1). Check it against `recurrent_gated_delta_rule`.
+   sub-chunk boundary `s` (both factors ≤ 1). Check it against `recurrent_gated_delta_rule`. (Solution:
+   [Two-level KDA chunks](kda-two-level.md) — which also measures a 0.026-nat noise floor between runs of
+   exactly-equivalent kernels, larger than the −0.019 gap in the table above.)
 4. **Gate rank.** Try a full-rank gate (`d_model → H·d_k`) and a rank-4 one. How much of the gain needs the
    low-rank projection to be expressive?
 5. **Recall capacity.** Run `scripts/recall_experiment.py mqar --seeds 0 1 --variants hybrid kda-hybrid deltanet kda`

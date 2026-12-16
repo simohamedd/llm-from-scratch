@@ -31,6 +31,15 @@ flash-linear-attention) instead of 64. Factoring exp(Γ_t − Γ_j) = exp(Γ_t)�
 matmuls would be faster but exp(−Γ_j) overflows once a fast channel has decayed a lot.
 The recurrent reference is `recurrent_gated_delta_rule`, which accepts a per-channel g.
 
+Two-level chunks (`chunk_kda_two_level`, opt in with ModelConfig(kda_chunk="two_level")) get 64-token
+chunks back without the overflow: split each chunk into 16-token sub-chunks. Inside a sub-chunk the
+pairwise decay is built explicitly as above. For j in an earlier sub-chunk that ends at position s,
+
+    exp(Γ_t − Γ_j) = exp(Γ_t − Γ_s) · exp(Γ_s − Γ_j)        both factors ≤ 1 (j ≤ s < t)
+
+so that block of A and QK is an ordinary matmul of (k_t or q_t) ⊙ exp(Γ_t − Γ_s) with k_j ⊙ exp(Γ_s − Γ_j).
+Same numbers, a quarter of the sequential chunk steps, bigger matmuls.
+
 Opt in with ModelConfig(deltanet_ratio=N, deltanet_gate="channel"); Kimi Linear uses a 3:1 stack.
 Everything else (short conv, L2-normed q/k, β, gated RMSNorm output, recurrent-state cache, padded
 batches) is inherited from GatedDeltaNet, so the comparison isolates the gate. (Kimi Linear also
@@ -47,29 +56,59 @@ import torch.nn.functional as F
 from .gated_deltanet import GatedDeltaNet
 
 
-def chunk_kda(q, k, v, g, beta, state=None, chunk_size: int = 16):
-    """Delta rule with per-channel decay, C tokens at a time. g = log α: (B, H, T, Dk); beta: (B, H, T).
-
-    Returns (o: (B, H, T, Dv), final state S: (B, H, Dk, Dv)) — the same numbers as the token loop.
-    """
-    B, H, T, Dk = k.shape
-    Dv = v.shape[-1]
-    C = min(chunk_size, T)
-    pad = (-T) % C                         # padded steps: k = 0, β = 0, log α = 0 → S unchanged
+def _split_chunks(q, k, v, g, beta, C):
+    """Pad T to a multiple of C (k = 0, β = 0, log α = 0 → S unchanged) and reshape to (B, H, n, C, ·)."""
+    T = k.shape[2]
+    pad = (-T) % C
     if pad:
         q, k, v, g = (F.pad(t, (0, 0, 0, pad)) for t in (q, k, v, g))
         beta = F.pad(beta, (0, pad))
     n = (T + pad) // C
-    q, k, v, g = (t.reshape(B, H, n, C, -1) for t in (q, k, v, g))
-    beta = beta.reshape(B, H, n, C)
+    q, k, v, g = (t.reshape(*t.shape[:2], n, C, -1) for t in (q, k, v, g))
+    return q, k, v, g, beta.reshape(*beta.shape[:2], n, C)
 
-    G = g.cumsum(-2)                                                    # Γ_t: (B, H, n, C, Dk)
-    causal = torch.ones(C, C, dtype=torch.bool, device=q.device).tril()
+
+def _pairwise_explicit(q, k, G):
+    """Σ_c [k_t, q_t]_c · k_j,c · exp(Γ_t,c − Γ_j,c) for j ≤ t (0 above the diagonal) → (kk, qk), each (..., C, C).
+
+    Builds the (C × C × d_k) decay tensor: every exponent is ≤ 0, so it never overflows.
+    """
+    C = k.shape[-2]
+    causal = torch.ones(C, C, dtype=torch.bool, device=k.device).tril()
     diff = G[..., :, None, :] - G[..., None, :, :]                      # Γ_t − Γ_j: (..., C, C, Dk)
     decay = diff.masked_fill(~causal[..., None], float("-inf")).exp()   # per channel, j ≤ t
     kd = k[..., None, :, :] * decay                                     # k_j,c · exp(Γ_t,c − Γ_j,c)
     # both dot products at once: Σ_c [k_t, q_t]_c · kd[t, j, c] → (..., C, C, 2)
-    kk, qk = (kd @ torch.stack([k, q], dim=-1)).unbind(-1)
+    return (kd @ torch.stack([k, q], dim=-1)).unbind(-1)
+
+
+def _pairwise_two_level(q, k, G, sub: int):
+    """Same result as `_pairwise_explicit`, with the explicit decay tensor only inside sub-chunks of `sub` tokens.
+
+    For t in sub-chunk a and j in an earlier sub-chunk b that ends at position s:
+    exp(Γ_t − Γ_j) = exp(Γ_t − Γ_s) · exp(Γ_s − Γ_j), both ≤ 1, so the (a, b) block is a plain matmul.
+    """
+    *lead, C, Dk = k.shape
+    m = C // sub
+    qs, ks, Gs = (t.reshape(*lead, m, sub, Dk) for t in (q, k, G))
+    kk_d, qk_d = _pairwise_explicit(qs, ks, Gs)                         # diagonal blocks: (..., m, sub, sub)
+    Gb = Gs[..., -1, :]                                                 # Γ_s at the end of each sub-chunk: (..., m, Dk)
+    right = ks * (Gb[..., None, :] - Gs).exp()                          # k_j ⊙ exp(Γ_s − Γ_j), block b: (..., m, sub, Dk)
+    a, b = torch.tril_indices(m, m, -1, device=k.device)                # the m(m−1)/2 block pairs with a > b
+    left = (Gs[..., a, :, :] - Gb[..., b, None, :]).exp()               # exp(Γ_t − Γ_s) ≤ 1: (..., P, sub, Dk)
+    out = []
+    for x, diag in ((ks, kk_d), (qs, qk_d)):
+        full = x.new_zeros(*lead, m, m, sub, sub)
+        full[..., a, b, :, :] = (x[..., a, :, :] * left) @ right[..., b, :, :].transpose(-1, -2)
+        full[..., range(m), range(m), :, :] = diag
+        out.append(full.transpose(-3, -2).reshape(*lead, C, C))       # rows a·sub + i, columns b·sub + j
+    return out
+
+
+def _scan_chunks(q, k, v, G, beta, kk, qk, state):
+    """Given the in-chunk products, solve each chunk's triangular system and carry S across chunks."""
+    B, H, n, C, Dk = k.shape
+    Dv = v.shape[-1]
     A = (beta[..., :, None] * kk).tril(-1)
     eye = torch.eye(C, dtype=q.dtype, device=q.device)
     rhs = torch.cat([beta[..., None] * v, beta[..., None] * k * G.exp()], dim=-1)
@@ -84,8 +123,35 @@ def chunk_kda(q, k, v, g, beta, state=None, chunk_size: int = 16):
         u = U0[:, :, i] - W[:, :, i] @ S                                # corrections given the incoming S
         outs.append((q[:, :, i] * G[:, :, i].exp()) @ S + qk[:, :, i] @ u)
         S = S * G[:, :, i, -1, :, None].exp() + (k[:, :, i] * to_end[:, :, i]).transpose(-1, -2) @ u
-    o = torch.cat(outs, dim=2)[:, :, :T]
-    return o, S
+    return torch.cat(outs, dim=2), S
+
+
+def chunk_kda(q, k, v, g, beta, state=None, chunk_size: int = 16):
+    """Delta rule with per-channel decay, C tokens at a time. g = log α: (B, H, T, Dk); beta: (B, H, T).
+
+    Returns (o: (B, H, T, Dv), final state S: (B, H, Dk, Dv)) — the same numbers as the token loop.
+    """
+    T = k.shape[2]
+    q, k, v, g, beta = _split_chunks(q, k, v, g, beta, min(chunk_size, T))
+    G = g.cumsum(-2)                                                    # Γ_t: (B, H, n, C, Dk)
+    kk, qk = _pairwise_explicit(q, k, G)
+    o, S = _scan_chunks(q, k, v, G, beta, kk, qk, state)
+    return o[:, :, :T], S
+
+
+def chunk_kda_two_level(q, k, v, g, beta, state=None, chunk_size: int = 64, sub_chunk: int = 16):
+    """`chunk_kda` with big chunks: explicit decay inside `sub_chunk`-token sub-chunks, factored between them.
+
+    Same arguments and results as `chunk_kda`; the chunk is rounded up to a multiple of the sub-chunk.
+    """
+    T = k.shape[2]
+    sub = min(sub_chunk, chunk_size, T)
+    C = -(-min(chunk_size, T) // sub) * sub
+    q, k, v, g, beta = _split_chunks(q, k, v, g, beta, C)
+    G = g.cumsum(-2)
+    kk, qk = _pairwise_two_level(q, k, G, sub)
+    o, S = _scan_chunks(q, k, v, G, beta, kk, qk, state)
+    return o[:, :, :T], S
 
 
 class KimiDeltaAttention(GatedDeltaNet):
@@ -93,6 +159,7 @@ class KimiDeltaAttention(GatedDeltaNet):
 
     delta_rule = staticmethod(chunk_kda)
     chunk_size = 16          # the pairwise decay tensor costs C·d_k per token: keep chunks small
+    # (cfg.kda_chunk="two_level" swaps in chunk_kda_two_level with 64-token chunks, see __init__)
 
     def __init__(self, cfg, layer_idx: int):
         super().__init__(cfg, layer_idx)
@@ -104,6 +171,11 @@ class KimiDeltaAttention(GatedDeltaNet):
         # same deterministic spread of time steps over heads as GatedDeltaNet, repeated over channels
         dt = torch.exp(torch.linspace(math.log(1e-3), math.log(1e-1), H)).repeat_interleave(D)
         self.dt_bias = nn.Parameter(dt + torch.log(-torch.expm1(-dt)))   # inverse softplus, (H·D,)
+        kernel = getattr(cfg, "kda_chunk", "flat")
+        if kernel not in ("flat", "two_level"):
+            raise ValueError(f"kda_chunk must be 'flat' or 'two_level', got {kernel!r}")
+        if kernel == "two_level":                                   # same numbers, 64-token chunks
+            self.delta_rule, self.chunk_size = chunk_kda_two_level, 64
 
     def gates(self, x):
         """(log α: (B, H, T, D), β: (B, H, T)); log α = −exp(A_log[h])·softplus(f(x) + dt_bias[h, c])."""

@@ -52,6 +52,7 @@ class ModelConfig:
     deltanet_ratio: int = 0     # N linear-attention layers per full-attention layer (Qwen3-Next, Kimi Linear: 3)
     deltanet_conv: int = 4      # kernel of the short causal conv on q, k, v in DeltaNet layers
     deltanet_gate: str = "head"  # decay gate: "head" (Gated DeltaNet) or "channel" (Kimi Delta Attention, llm/kda.py)
+    kda_chunk: str = "flat"     # KDA chunked kernel: "flat" (16-token chunks) or "two_level" (64 split into 16s)
 
     @property
     def head_dim(self) -> int:
