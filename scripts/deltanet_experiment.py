@@ -7,7 +7,8 @@ Variants are names → deltanet_ratio: "attention" (0), "hybrid" (3: layers 0-2 
 attention in the 4-layer nano model), "deltanet" (99: every layer DeltaNet), and "attention-wide" (all attention with a wider FFN, about
 as many parameters as the hybrid — opt in with --variants), and "kda-hybrid" / "kda" (the same stacks with
 Kimi Delta Attention's per-channel decay gate, llm/kda.py — opt in with --variants; "kda-2l" = all KDA with the
-two-level 64-token chunk kernel). For each variant and
+two-level 64-token chunk kernel; "kda-sig" / "kda-lrsig" = all KDA with a full-rank / Kimi Linear low-rank
+sigmoid output gate instead of SiLU; "kda-lrsig-b3" = the low-rank gate with its bias initialised at −3). For each variant and
 seed it trains a fresh model with identical data order and reports: final validation loss (fixed
 random windows), parameter count, wall time, and the inference memory of the cache (KV cache +
 recurrent state) at the training context and at 32k tokens.
@@ -30,14 +31,19 @@ from llm.tokenizer import BPETokenizer  # noqa: E402
 from llm.trainer import TrainConfig, train  # noqa: E402
 
 RATIOS = {"attention": 0, "hybrid": 3, "deltanet": 99, "attention-wide": 0, "kda-hybrid": 3, "kda": 99,
-          "kda-2l": 99}
+          "kda-2l": 99, "kda-sig": 99, "kda-lrsig": 99,
+          "kda-lrsig-b3": 99}
 # a parameter-matched control: the DeltaNet layers are bigger than attention layers (+13 % params for
 # the hybrid), so "attention-wide" widens the SwiGLU instead (hidden 352 → 416, ≈ the hybrid's size)
 OVERRIDES = {"attention-wide": {"ffn_mult": 3.25},
              # Kimi Delta Attention: same stacks, per-channel decay gate (llm/kda.py, opt in with --variants)
              "kda-hybrid": {"deltanet_gate": "channel"}, "kda": {"deltanet_gate": "channel"},
              # the same all-KDA stack with the two-level 64-token chunk kernel (same math, different speed)
-             "kda-2l": {"deltanet_gate": "channel", "kda_chunk": "two_level"}}
+             "kda-2l": {"deltanet_gate": "channel", "kda_chunk": "two_level"},
+             # KDA output gate: full-rank sigmoid, and Kimi Linear's low-rank sigmoid (llm/kda.py)
+             "kda-sig": {"deltanet_gate": "channel", "kda_out_gate": "sigmoid"},
+             "kda-lrsig": {"deltanet_gate": "channel", "kda_out_gate": "lowrank_sigmoid"},
+             "kda-lrsig-b3": {"deltanet_gate": "channel", "kda_out_gate": "lowrank_sigmoid", "kda_out_gate_bias": -3.0}}
 
 
 @torch.no_grad()

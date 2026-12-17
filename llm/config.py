@@ -53,6 +53,9 @@ class ModelConfig:
     deltanet_conv: int = 4      # kernel of the short causal conv on q, k, v in DeltaNet layers
     deltanet_gate: str = "head"  # decay gate: "head" (Gated DeltaNet) or "channel" (Kimi Delta Attention, llm/kda.py)
     kda_chunk: str = "flat"     # KDA chunked kernel: "flat" (16-token chunks) or "two_level" (64 split into 16s)
+    kda_out_gate: str = "silu"  # KDA output gate: "silu" (full-rank, inherited), "sigmoid" (full-rank) or
+                                # "lowrank_sigmoid" (Kimi Linear: d_model → head_dim → H·head_dim + bias). llm/kda.py
+    kda_out_gate_bias: float = 0.0  # initial bias of the low-rank sigmoid gate (−3 → gates start ≈ 0.05 open)
 
     @property
     def head_dim(self) -> int:

@@ -68,6 +68,10 @@ def main():
                     help="DeltaNet decay gate: per head (Gated DeltaNet) or per key channel (Kimi Delta Attention, llm/kda.py)")
     ap.add_argument("--kda-chunk", default="flat", choices=["flat", "two_level"],
                     help="KDA chunked kernel: 16-token chunks or 64-token two-level chunks (same numbers, llm/kda.py)")
+    ap.add_argument("--kda-out-gate", default="silu", choices=["silu", "sigmoid", "lowrank_sigmoid"],
+                    help="KDA output gate: full-rank SiLU (default), full-rank sigmoid or Kimi Linear's low-rank sigmoid")
+    ap.add_argument("--kda-out-gate-bias", type=float, default=0.0,
+                    help="initial bias of the low-rank sigmoid output gate (e.g. -3: gates start almost shut)")
     ap.add_argument("--backend", default=None, choices=[None, "gloo", "nccl"],
                     help="torchrun process-group backend (default: nccl on GPU, gloo on CPU)")
     a = ap.parse_args()
@@ -89,6 +93,8 @@ def main():
     cfg.deltanet_ratio = a.deltanet_ratio
     cfg.deltanet_gate = a.deltanet_gate
     cfg.kda_chunk = a.kda_chunk
+    cfg.kda_out_gate = a.kda_out_gate
+    cfg.kda_out_gate_bias = a.kda_out_gate_bias
     ds = TokenDataset.from_text_file(a.data, tok, cfg.context_length)
     model = GPT(cfg)
     tc = TrainConfig(max_steps=a.steps, batch_size=a.batch_size, lr=a.lr, compile=a.compile, optimizer=a.optimizer,

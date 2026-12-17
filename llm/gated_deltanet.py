@@ -177,8 +177,12 @@ class GatedDeltaNet(nn.Module):
             cache.seen[self.layer_idx] += T
             cache.rec[self.layer_idx] = (conv_buf, S, cache.seen[self.layer_idx])
         o = o.transpose(1, 2).type_as(x)                                    # (B, T, H, D)
-        o = self.out_norm(o) * F.silu(self.wz(x).view(B, T, H, D))         # gated RMSNorm per head
+        o = self.out_norm(o) * self.output_gate(x).view(B, T, H, D)        # gated RMSNorm per head
         return self.wo(o.reshape(B, T, H * D))
+
+    def output_gate(self, x):
+        """Gate on the normalised output, (B, T, H·D): SiLU(W_z x) (Qwen3-Next). kda.py can swap in a low-rank sigmoid."""
+        return F.silu(self.wz(x))
 
 
 def state_bytes(model, seq_len: int, batch: int = 1, bytes_per: int = 4) -> dict:

@@ -42,8 +42,21 @@ Same numbers, a quarter of the sequential chunk steps, bigger matmuls.
 
 Opt in with ModelConfig(deltanet_ratio=N, deltanet_gate="channel"); Kimi Linear uses a 3:1 stack.
 Everything else (short conv, L2-normed q/k, β, gated RMSNorm output, recurrent-state cache, padded
-batches) is inherited from GatedDeltaNet, so the comparison isolates the gate. (Kimi Linear also
-swaps the SiLU output gate for a low-rank sigmoid one — left as an exercise.)
+batches) is inherited from GatedDeltaNet, so the comparison isolates the gate.
+
+Output gate. Gated DeltaNet multiplies the per-head RMSNorm'd output by SiLU(W_z x), a full-rank
+d_model → H·d_v projection. Kimi Linear replaces it with a low-rank sigmoid gate:
+
+    o = W_o( RMSNorm(o_head) ⊙ sigmoid(W_up W_down x + b) )        W_down: d_model → d_v, W_up: d_v → H·d_v
+
+The sigmoid keeps every gate in (0, 1) — a pure "how much of this channel passes" switch, the same
+choice as gated attention (gated_attention.py) — where SiLU can also flip signs and grow without
+bound. The rank-d_v bottleneck makes it cheaper: 2·d·d_v + H·d_v parameters instead of d·H·d_v
+(about half at H = 4). Opt in with ModelConfig(kda_out_gate="lowrank_sigmoid"); "sigmoid" keeps the
+full-rank projection and only swaps the activation, so the two changes can be measured apart.
+ModelConfig(kda_out_gate_bias=b0) sets the gate's initial bias: at the default 0 every gate starts half
+open, which trained clearly worse here; at −3 (gates ≈ 0.05 open, near where SiLU of a small input
+starts) it matched the SiLU gate with fewer parameters — see docs/advanced/kda-output-gate.md.
 """
 from __future__ import annotations
 
@@ -176,6 +189,24 @@ class KimiDeltaAttention(GatedDeltaNet):
             raise ValueError(f"kda_chunk must be 'flat' or 'two_level', got {kernel!r}")
         if kernel == "two_level":                                   # same numbers, 64-token chunks
             self.delta_rule, self.chunk_size = chunk_kda_two_level, 64
+        self.out_gate_kind = getattr(cfg, "kda_out_gate", "silu")
+        if self.out_gate_kind not in ("silu", "sigmoid", "lowrank_sigmoid"):
+            raise ValueError(f"kda_out_gate must be 'silu', 'sigmoid' or 'lowrank_sigmoid', got {self.out_gate_kind!r}")
+        if self.out_gate_kind == "lowrank_sigmoid":                 # Kimi Linear: rank-D sigmoid gate with a bias
+            del self.wz
+            self.g_down = nn.Linear(cfg.d_model, D, bias=False)
+            self.g_up = nn.Linear(D, H * D, bias=True)
+            # bias b0 = cfg.kda_out_gate_bias: sigmoid(0) = ½ opens every channel halfway at init; −3 starts them
+            # almost shut (≈ 0.05), close to where SiLU(W_z x) starts — that turned out to matter (docs/advanced)
+            nn.init.constant_(self.g_up.bias, getattr(cfg, "kda_out_gate_bias", 0.0))
+
+    def output_gate(self, x):
+        """(B, T, H·D) gate on the normalised output: SiLU(W_z x), sigmoid(W_z x) or sigmoid(W_up W_down x + b)."""
+        if self.out_gate_kind == "lowrank_sigmoid":
+            return self.g_up(self.g_down(x)).sigmoid()
+        if self.out_gate_kind == "sigmoid":
+            return self.wz(x).sigmoid()
+        return super().output_gate(x)
 
     def gates(self, x):
         """(log α: (B, H, T, D), β: (B, H, T)); log α = −exp(A_log[h])·softplus(f(x) + dt_bias[h, c])."""

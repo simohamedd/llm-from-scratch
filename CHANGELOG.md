@@ -3,6 +3,26 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-17 — Kimi Linear's low-rank sigmoid output gate for KDA (and why its initial bias decides everything)
+- `llm/kda.py`: `KimiDeltaAttention.output_gate` — `ModelConfig(kda_out_gate="silu")` (default unchanged: inherited
+  full-rank `SiLU(W_z x)`), `"sigmoid"` (same `W_z`, sigmoid activation — isolates the activation change) and
+  `"lowrank_sigmoid"` (Kimi Linear: `sigmoid(W_up W_down x + b)`, d_model → head_dim → H·head_dim with a bias, `W_z`
+  removed: −8,064 params per nano layer); `kda_out_gate_bias` sets that bias's initial value (default 0)
+- `llm/gated_deltanet.py`: the output gate moved into `GatedDeltaNet.output_gate` (same numbers);
+  `scripts/train.py --kda-out-gate / --kda-out-gate-bias`; `kda-sig` / `kda-lrsig` / `kda-lrsig-b3` variants in
+  `scripts/deltanet_experiment.py`
+- `tests/test_42_kda_output_gate.py` (9 tests: default unchanged + layout + parameter count + same state size + bad
+  value refused, bias init sets the starting gate and changes nothing else, base gate is exactly SiLU, sigmoid gates
+  stay in [0, 1] where SiLU does not, low-rank gate with `W_z = W_up·W_down` = full-rank sigmoid model, cached decoding
+  = full forward and padded batch = single rows for both sigmoid gates, training + gate gradients + config round-trip);
+  full suite: 355 passed, 10 skipped (`tokenizers` / `transformers` not installed in this run)
+- Measured (nano, all-KDA, Tiny Shakespeare vocab 512, 400 steps, seeds 0 / 1 / 2; noise floor ≈ 0.03): SiLU
+  2.7425 / 2.7469 / 2.7747 (mean **2.7547**); full-rank sigmoid 2.8731 / 2.8877 / 2.9004 (**+0.132**, every seed);
+  Kimi's low-rank sigmoid with bias 0 2.9101 / 2.8778 / 2.9824 (**+0.169**); the same with the bias initialised at −3
+  2.7539 / 2.7385 / 2.7437 (mean **2.7454, −0.009 — a tie within noise**, 3.3 % fewer params). `sigmoid(0) = ½` opens
+  every gate halfway at step 0 while `SiLU` of a small input starts near 0; starting the gates almost shut removes the
+  whole gap. The Kimi-faithful defaults stay unchanged and the −3 bias is opt-in. Doc: `docs/advanced/kda-output-gate.md`
+
 ## 2026-12-16 — Two-level chunks for Kimi Delta Attention (64-token chunks, no overflow)
 - `llm/kda.py`: `chunk_kda_two_level` (64-token chunks split into 16-token sub-chunks: explicit per-channel decay
   tensor inside a sub-chunk, `exp(Γ_t − Γ_j) = exp(Γ_t − Γ_s)·exp(Γ_s − Γ_j)` around the earlier sub-chunk's end `s`

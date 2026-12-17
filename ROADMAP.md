@@ -24,7 +24,7 @@ Rules for every item:
 - [x] Long-context and recall evaluation of the DeltaNet hybrid (follow-up to `llm/gated_deltanet.py`): a synthetic multi-query associative-recall task + eval past the training length — attention vs hybrid 3:1 vs all-DeltaNet — `llm/recall.py` (`mqar_batch`, `MQARDataset`, `recall_accuracy`, `lm_loss_by_length`), `scripts/recall_experiment.py`
 - [x] Kimi Delta Attention: channel-wise decay gate in the chunkwise delta rule (Kimi Linear) — follow-up to `llm/gated_deltanet.py` — `llm/kda.py` (`deltanet_gate="channel"`, `chunk_kda`, `KimiDeltaAttention`, `channel_decay_stats`)
 - [x] Faster Kimi Delta Attention, part 1: two-level chunking (16-token sub-chunks inside 64-token chunks, decay factored around sub-chunk boundaries) — follow-up to `llm/kda.py` — `llm/kda.py` (`chunk_kda_two_level`, `kda_chunk="two_level"`), `scripts/kda_kernel_benchmark.py`
-- [ ] Kimi Linear's low-rank sigmoid output gate for KDA layers (part 2 of the item above), judged against a measured noise floor (several chunk sizes / seeds, see `docs/advanced/kda-two-level.md`)
+- [x] Kimi Linear's low-rank sigmoid output gate for KDA layers (part 2 of the item above), judged against a measured noise floor (several chunk sizes / seeds, see `docs/advanced/kda-two-level.md`) — `llm/kda.py` (`kda_out_gate="sigmoid" | "lowrank_sigmoid"`, `kda_out_gate_bias`, `GatedDeltaNet.output_gate`)
 
 ## Training
 - [x] Muon optimizer option for matrix weights — `llm/muon.py`
