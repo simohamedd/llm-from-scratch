@@ -20,6 +20,8 @@ def main():
     ap.add_argument("--vocab-size", type=int, default=1024)
     ap.add_argument("--tokenizer-sample", type=int, default=300_000, help="chars used to train BPE")
     ap.add_argument("--out", default="data")
+    ap.add_argument("--split-pattern", choices=["default", "marks"], default="default",
+                    help="'marks' keeps combining marks (Arabic harakat, NFD accents) inside words")
     a = ap.parse_args()
 
     out = Path(a.out)
@@ -33,7 +35,7 @@ def main():
     text = corpus.read_text(encoding="utf-8")
     print(f"corpus: {len(text):,} characters")
 
-    tok = BPETokenizer()
+    tok = BPETokenizer(split_pattern=a.split_pattern)
     tok.train(text[: a.tokenizer_sample], vocab_size=a.vocab_size, verbose=True)
     Path("checkpoints").mkdir(exist_ok=True)
     tok.save("checkpoints/tokenizer.json")

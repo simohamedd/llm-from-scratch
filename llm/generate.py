@@ -14,7 +14,7 @@ from typing import Iterator
 
 import torch
 
-from .model import GPT, KVCache
+from .model import GPT
 
 
 def sample_next(logits: torch.Tensor, temperature: float = 1.0, top_k: int | None = None,
@@ -43,13 +43,20 @@ def sample_next(logits: torch.Tensor, temperature: float = 1.0, top_k: int | Non
 @torch.no_grad()
 def stream(model: GPT, idx: torch.Tensor, max_new_tokens: int = 100, temperature: float = 0.8,
            top_k: int | None = 50, top_p: float | None = 0.95, repetition_penalty: float = 1.1,
-           stop_ids: set[int] | None = None) -> Iterator[int]:
-    """Yield token ids one at a time (perfect for streaming APIs)."""
+           stop_ids: set[int] | None = None, prefix_cache=None) -> Iterator[int]:
+    """Yield token ids one at a time (perfect for streaming APIs).
+
+    prefix_cache: an optional `llm.prefix_cache.PrefixCache` — reuse the KV cache of the longest
+    prompt prefix seen before and prefill only the rest (same tokens out, less prefill work).
+    """
     model.eval()
-    ctx = model.cfg.context_length
+    ctx = model.cfg.max_seq_len   # context_length, or longer with RoPE scaling
     idx = idx[:, -ctx:]
-    cache = KVCache(model.cfg.n_layers)
-    logits, _ = model(idx, cache=cache)                       # prefill
+    if prefix_cache is not None:
+        logits, cache, _ = prefix_cache.prefill(idx)          # prefill only the uncached suffix
+    else:
+        cache = model.new_cache()
+        logits, _ = model(idx, cache=cache)                   # prefill
     seq = idx
     for _ in range(max_new_tokens):
         nxt = sample_next(logits[:, -1, :], temperature, top_k, top_p, seq, repetition_penalty)
@@ -59,7 +66,7 @@ def stream(model: GPT, idx: torch.Tensor, max_new_tokens: int = 100, temperature
         yield tok
         seq = torch.cat([seq, nxt], dim=1)
         if cache.length >= ctx:                                # sliding window: rebuild cache
-            cache = KVCache(model.cfg.n_layers)
+            cache = model.new_cache()
             logits, _ = model(seq[:, -ctx:], cache=cache)
         else:
             logits, _ = model(nxt, cache=cache)
