@@ -117,6 +117,8 @@ def truncate_cache(cache: KVCache, length: int, layers=None):
         if cache.k[layer] is not None:
             cache.k[layer] = cache.k[layer][:, :, :length]
             cache.v[layer] = cache.v[layer][:, :, :length]
+        if cache.index_k[layer] is not None:     # DeepSeek Sparse Attention indexer keys
+            cache.index_k[layer] = cache.index_k[layer][:, :, :length]
         cache.seen[layer] = min(cache.seen[layer], length)
 
 

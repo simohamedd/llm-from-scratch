@@ -56,6 +56,10 @@ class ModelConfig:
     kda_out_gate: str = "silu"  # KDA output gate: "silu" (full-rank, inherited), "sigmoid" (full-rank) or
                                 # "lowrank_sigmoid" (Kimi Linear: d_model → head_dim → H·head_dim + bias). llm/kda.py
     kda_out_gate_bias: float = 0.0  # initial bias of the low-rank sigmoid gate (−3 → gates start ≈ 0.05 open)
+    # DeepSeek Sparse Attention (0 = dense). See llm/sparse_attention.py
+    dsa_topk: int = 0           # keys each query attends to, picked by a lightning indexer (DeepSeek-V3.2: 2048)
+    dsa_index_heads: int = 4    # lightning-indexer heads (DeepSeek-V3.2: 64)
+    dsa_index_weight: float = 1.0  # weight of the indexer's KL distillation loss (it trains only the indexer)
 
     @property
     def head_dim(self) -> int:

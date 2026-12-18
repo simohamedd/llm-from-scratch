@@ -72,6 +72,11 @@ def main():
                     help="KDA output gate: full-rank SiLU (default), full-rank sigmoid or Kimi Linear's low-rank sigmoid")
     ap.add_argument("--kda-out-gate-bias", type=float, default=0.0,
                     help="initial bias of the low-rank sigmoid output gate (e.g. -3: gates start almost shut)")
+    ap.add_argument("--dsa-topk", type=int, default=0,
+                    help="DeepSeek Sparse Attention: keys per query picked by a lightning indexer (0 = dense)")
+    ap.add_argument("--dsa-index-heads", type=int, default=4, help="lightning-indexer heads")
+    ap.add_argument("--dsa-dense-steps", type=int, default=0,
+                    help="dense warm-up steps (indexer learns by imitation) before switching to top-k")
     ap.add_argument("--backend", default=None, choices=[None, "gloo", "nccl"],
                     help="torchrun process-group backend (default: nccl on GPU, gloo on CPU)")
     a = ap.parse_args()
@@ -95,11 +100,13 @@ def main():
     cfg.kda_chunk = a.kda_chunk
     cfg.kda_out_gate = a.kda_out_gate
     cfg.kda_out_gate_bias = a.kda_out_gate_bias
+    cfg.dsa_topk, cfg.dsa_index_heads = a.dsa_topk, a.dsa_index_heads
     ds = TokenDataset.from_text_file(a.data, tok, cfg.context_length)
     model = GPT(cfg)
     tc = TrainConfig(max_steps=a.steps, batch_size=a.batch_size, lr=a.lr, compile=a.compile, optimizer=a.optimizer,
                      schedule=a.schedule, decay_frac=a.decay_frac, decay_shape=a.decay_shape, min_lr_ratio=a.min_lr_ratio,
-                     eval_every=max(50, a.steps // 10), warmup_steps=min(100, a.steps // 10), out_dir=a.out_dir)
+                     eval_every=max(50, a.steps // 10), warmup_steps=min(100, a.steps // 10), out_dir=a.out_dir,
+                     dsa_dense_steps=a.dsa_dense_steps)
     model = train(model, ds, tc, device=env.device if env.enabled else None)
     if env.enabled:
         cleanup_distributed()

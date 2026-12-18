@@ -20,6 +20,8 @@ Components, each a small class you can read top to bottom:
   * optional Gated DeltaNet linear-attention layers in a hybrid N:1 stack (cfg.deltanet_ratio, Qwen3-Next,
     see gated_deltanet.py) — a constant-size recurrent state instead of a growing KV cache;
     cfg.deltanet_gate="channel" gives them a per-channel decay gate (Kimi Delta Attention, see kda.py)
+  * optional DeepSeek Sparse Attention — a lightning indexer picks the top-k keys per query
+    (cfg.dsa_topk, DeepSeek-V3.2, see sparse_attention.py)
 """
 from __future__ import annotations
 
@@ -37,6 +39,7 @@ from .batching import padded_attention_mask
 from .moe import MoEFFN, expert_hidden
 from .rope_scaling import rope_tables
 from .sliding_window import attention_mask, layer_window
+from .sparse_attention import make_indexer, sparse_attention
 from .stability import softcap, softcapped_attention
 
 
@@ -82,6 +85,8 @@ class KVCache:
         self.seen = [0] * n_layers
         # Gated DeltaNet layers only: (conv buffer, state S, tokens seen) instead of K/V (see gated_deltanet.py)
         self.rec: list[tuple | None] = [None] * n_layers
+        # DeepSeek Sparse Attention only: the lightning indexer's keys, (B, 1, seen, d) (see sparse_attention.py)
+        self.index_k: list[torch.Tensor | None] = [None] * n_layers
         # batched generation only: (B, seen) bool, False = padding key. None = no padding (see batching.py)
         self.key_valid: torch.Tensor | None = None
 
@@ -121,6 +126,8 @@ class Attention(nn.Module):
         self.gate = make_gate(cfg)
         # learned attention sinks: one extra softmax logit per head with no value (None = off)
         self.sinks = make_sinks(cfg)
+        # DeepSeek Sparse Attention: a lightning indexer, attached by GPT after the trunk is initialised
+        self.indexer = None
 
     def forward(self, x, cos, sin, cache: KVCache | None = None):
         B, T, _ = x.shape
@@ -138,6 +145,9 @@ class Attention(nn.Module):
         v = v.repeat_interleave(rep, dim=1)
         # left-padded batch: causal/window mask AND "key is not a pad" (None otherwise)
         pad_mask = padded_attention_mask(T, k.shape[2], self.window, cache, device=x.device)
+        if self.indexer is not None:    # DeepSeek Sparse Attention: only the indexer's top-k keys
+            base = pad_mask if pad_mask is not None else attention_mask(T, k.shape[2], device=x.device)[None, None]
+            return self._out(x, sparse_attention(self, x, q, k, v, cos, sin, cache, base))
         if self.cfg.attn_softcap > 0 or self.sinks is not None:   # hand-written attention (SDPA can't
             y = softcapped_attention(q, k, v, self.cfg.attn_softcap, window=self.window,   # soft-cap or add a sink)
                                      dropout_p=self.dropout if self.training else 0.0, mask=pad_mask,
@@ -244,6 +254,16 @@ class GPT(nn.Module):
             for name, p in self.mtp.named_parameters():
                 if name.endswith(("wo.weight", "w_down.weight")):
                     nn.init.normal_(p, mean=0.0, std=0.02 / math.sqrt(2 * cfg.n_layers))
+        # DeepSeek Sparse Attention: one lightning indexer per attention layer, also built last so
+        # the trunk starts from the same weights as the dense model
+        self.last_index_loss: torch.Tensor | None = None
+        if cfg.dsa_topk > 0:
+            if cfg.sliding_window > 0 or cfg.mla_kv_rank > 0 or cfg.grad_checkpoint:
+                raise NotImplementedError("dsa_topk is not implemented with sliding_window, MLA or grad_checkpoint")
+            for b in self.blocks:
+                if isinstance(b.attn, Attention):
+                    b.attn.indexer = make_indexer(cfg, b.attn.layer_idx)
+                    b.attn.indexer.apply(self._init_weights)
 
     @staticmethod
     def _init_weights(m):
@@ -319,6 +339,13 @@ class GPT(nn.Module):
                 loss = loss + self.cfg.mtp_weight * torch.stack(mtp).mean()
         if self.cfg.n_experts > 0 and self.training:
             loss = loss + self.cfg.moe_aux_weight * self.moe_aux_loss()
+        if self.cfg.dsa_topk > 0 and self.training:   # indexer distillation (trains only the indexers)
+            kls = [b.attn.indexer.loss for b in self.blocks
+                   if getattr(b.attn, "indexer", None) is not None and b.attn.indexer.loss is not None]
+            if kls:
+                kl = torch.stack(kls).mean()
+                self.last_index_loss = kl.detach()
+                loss = loss + self.cfg.dsa_index_weight * kl
         return logits, loss
 
     def logits(self, x: torch.Tensor) -> torch.Tensor:

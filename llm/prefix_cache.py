@@ -63,6 +63,7 @@ def snapshot(cache: KVCache) -> KVCache:
     snap = KVCache(len(cache.k), list(cache.windows))
     snap.k, snap.v, snap.seen = list(cache.k), list(cache.v), list(cache.seen)
     snap.rec = list(cache.rec)             # Gated DeltaNet states are replaced, never mutated in place
+    snap.index_k = list(cache.index_k)     # DeepSeek Sparse Attention indexer keys (replaced, never mutated)
     return snap
 
 
@@ -83,6 +84,8 @@ def cut_cache(cache: KVCache, length: int) -> KVCache:
             assert out.windows[layer] == 0 or length == out.seen[layer], "can't cut a rolling buffer"
             out.k[layer] = out.k[layer][:, :, :length]
             out.v[layer] = out.v[layer][:, :, :length]
+        if out.index_k[layer] is not None:
+            out.index_k[layer] = out.index_k[layer][:, :, :length]
         out.seen[layer] = length
     return out
 

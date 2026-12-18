@@ -3,6 +3,35 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-18 — DeepSeek Sparse Attention: a lightning indexer picks the top-k keys (DeepSeek-V3.2)
+- Backlog was empty and the radar page has not run yet, so this item was added to `ROADMAP.md` as a notable 2025
+  technique, together with two follow-ups (long-range recall vs a sliding window, DSA on top of MLA)
+- `llm/sparse_attention.py`: `LightningIndexer` (H_I ReLU index heads, one shared LayerNorm'd key, per-token head
+  weights, RoPE; own `cache.index_k`), `topk_indices` / `topk_mask` (stable tie-break towards the most recent key —
+  plain `torch.topk` broke ReLU ties differently in full forward vs decoding), `sparse_attention` (mask on SDPA or the
+  soft-cap / sink path for training and prefill; decoding gathers only the k selected keys), `indexer_kl` (KL from the
+  head-summed main attention on the selected keys, detached target and detached indexer input), `set_sparse`,
+  `selection_recall` (dense attention mass kept by indexer / most-recent / random top-k)
+- `ModelConfig(dsa_topk=0)` (default unchanged), `dsa_index_heads`, `dsa_index_weight`; `TrainConfig(dsa_dense_steps)`
+  for DeepSeek's dense warm-up; indexers built after the trunk so the trunk starts from the dense model's weights;
+  prefix-cache snapshots / cuts and speculative rollback trim the indexer keys; refused with sliding windows, MLA,
+  gradient checkpointing and HF export; `scripts/train.py --dsa-topk / --dsa-index-heads / --dsa-dense-steps`; new
+  `scripts/sparse_attention_experiment.py`
+- `tests/test_43_sparse_attention.py` (12 tests: default unchanged + parameter count + identical trunk + refusals,
+  top-k mask = per-row `topk` and ties → sliding window, indexer score formula by hand, k ≥ context = dense and
+  dense warm-up mode = dense model, layer output = softmax over the selected keys written out by hand, cached gathered
+  decoding = full forward for plain / soft-cap / sinks / gated attention plus cache trimming, padded batch = single
+  rows, KL = 0 for a perfect indexer, the KL trains only indexer weights + training with warm-up improves recall +
+  config round-trip); full suite: 367 passed, 10 skipped (`tokenizers` / `transformers` not installed in this run)
+- Measured (nano, Tiny Shakespeare vocab 512, context 128, 400 steps, seeds 0 / 1; noise floor ≈ 0.03): dense
+  2.8503 / 2.8726 (mean 2.8615); DSA k=32 2.8342 / 2.8373 (**−0.026**), k=32 + 100 dense warm-up steps −0.000,
+  k=16 −0.026, k=16 + warm-up −0.008 — a tie with dense at 4–8× fewer keys per query. The indexer's top-k keeps
+  73–89 % of the dense attention mass vs 68–83 % for the same number of most-recent keys (every run) and 29–46 % for
+  random keys; switching the selection off after training moves the loss ≤ 0.008. But plain sliding windows of the
+  same size do better here (window 32 −0.042, window 16 **−0.049**): at 128 tokens a recency prior wins, DSA's case is
+  long context. Steps 1.7–1.9× slower on CPU (masked dense attention + indexer, no sparse kernel), +84K indexer params.
+  Doc: `docs/advanced/sparse-attention.md`
+
 ## 2026-12-17 — Kimi Linear's low-rank sigmoid output gate for KDA (and why its initial bias decides everything)
 - `llm/kda.py`: `KimiDeltaAttention.output_gate` — `ModelConfig(kda_out_gate="silu")` (default unchanged: inherited
   full-rank `SiLU(W_z x)`), `"sigmoid"` (same `W_z`, sigmoid activation — isolates the activation change) and

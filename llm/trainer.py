@@ -43,6 +43,7 @@ class TrainConfig:
     schedule: str = "cosine"     # or "wsd" (warm-up, constant, short final decay; llm/schedules.py)
     decay_frac: float = 0.2      # wsd: fraction of max_steps spent decaying
     decay_shape: str = "sqrt"    # wsd: "linear" | "cosine" | "sqrt" (1-sqrt)
+    dsa_dense_steps: int = 0     # DeepSeek Sparse Attention: dense warm-up steps before top-k (llm/sparse_attention.py)
 
 
 def pick_device() -> str:
@@ -124,6 +125,9 @@ def train(model: GPT, dataset, tc: TrainConfig, device: str | None = None, log=p
             f"global batch={tc.batch_size * tc.grad_accum * env.world_size}")
     t0 = time.time()
     for step in range(tc.max_steps + 1):
+        if tc.dsa_dense_steps > 0:               # dense warm-up while the indexers learn, then sparse
+            from .sparse_attention import set_sparse
+            set_sparse(model, step >= tc.dsa_dense_steps)
         lr = lr_at(step, tc)
         for g in opt.param_groups:
             g["lr"] = lr
