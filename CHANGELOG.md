@@ -3,6 +3,26 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-19 — DSA vs sliding window on long-range recall: same 16 keys, very different reach
+- `llm/recall.py`: `query_distances` (query position − position of its stored key in an MQAR batch) and
+  `recall_by_distance` (exact recall split into distance buckets, same sequences as `recall_accuracy`, so the
+  count-weighted bucket mean equals it)
+- `scripts/recall_experiment.py mqar`: new variants `window<W>` (sliding window), `dsa<K>` (DeepSeek Sparse Attention
+  top-K) and `dsa<K>-warm<N>` (after N dense warm-up steps) via `parse_variant`; `--distance-edges` adds the distance
+  split at every length; `--more-pairs` may be empty. Existing variants and defaults unchanged
+- `tests/test_44_dsa_recall.py` (4 tests: distances point at the stored key and its value is the target, buckets add up
+  to `recall_accuracy` and edges are left-inclusive, a window-4 model's logits are exactly unchanged when every token
+  more than 2·(4−1) back is replaced while DSA k=4's are not, variant-name parsing + refusals); full suite: 371 passed,
+  10 skipped (`tokenizers` / `transformers` not installed in this run)
+- Measured (MQAR, length 128, 8 pairs, 4 layers d_model 64, 2,000 steps, seeds 0 / 1 / 2; guessing a stored value
+  ≈ 0.13–0.2): dense attention 1.000 / .208 / .213 — the induction head formed on seed 0 only (4,000 steps did not
+  rescue seeds 1 / 2); sliding window 16 .180 / .163 / .166 (never learns, at any distance); DSA k=16 sparse from step 0
+  .209 / .208 (never finds the pairs: the KL target only covers keys it already picked); DSA k=16 + 300 dense warm-up
+  steps **.999** / .212 / .224 — on seed 0 100 % up to 63 tokens back and 99.8 % beyond 64, i.e. a tie with dense
+  attention at 1/8 of the keys. At 4× length (512): dense .781, DSA .641 (≥ 64 back: .755 vs .641); 16 pairs at 256:
+  dense .829, DSA .792. DSA steps 2.5× slower on CPU (no sparse kernel). New backlog item: DSA without a dense warm-up.
+  Doc: `docs/advanced/dsa-recall.md`
+
 ## 2026-12-18 — DeepSeek Sparse Attention: a lightning indexer picks the top-k keys (DeepSeek-V3.2)
 - Backlog was empty and the radar page has not run yet, so this item was added to `ROADMAP.md` as a notable 2025
   technique, together with two follow-ups (long-range recall vs a sliding window, DSA on top of MLA)

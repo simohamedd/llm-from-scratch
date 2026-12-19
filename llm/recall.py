@@ -127,3 +127,50 @@ def lm_loss_by_length(model, ids: torch.Tensor, lengths, n_windows: int = 32, ba
         out[n] = total / n_windows
     model.train(was_training)
     return out
+
+
+def query_distances(x: torch.Tensor, y: torch.Tensor, n_pairs: int) -> torch.Tensor:
+    """How far back each scored query has to look: query position − position of its stored key.
+
+    x, y: an MQAR batch from `mqar_batch`. Returns a (B, seq_len) long tensor, −1 where y is −100.
+    The stored key is the copy among the first 2·n_pairs tokens (keys are distinct there).
+    """
+    B, T = x.shape
+    dist = torch.full((B, T), -1, dtype=torch.long)
+    keys = x[:, 0:2 * n_pairs:2]                                              # (B, n_pairs) at positions 0, 2, 4, ...
+    b, t = (y != -100).nonzero(as_tuple=True)
+    slot = (keys[b] == x[b, t][:, None]).float().argmax(-1)                   # which pair this query asks for
+    dist[b, t] = t - 2 * slot
+    return dist
+
+
+@torch.no_grad()
+def recall_by_distance(model, seq_len: int, n_pairs: int, edges, n_batches: int = 4, batch_size: int = 32,
+                       seed: int = 123, **task) -> dict[str, tuple[float, int]]:
+    """Exact recall split by how far back the needed pair is (see `query_distances`).
+
+    edges: increasing bucket boundaries, e.g. (16, 32, 64) → buckets "<16", "16-31", "32-63", ">=64".
+    Returns {bucket: (accuracy, n_queries)}; empty buckets get (nan, 0). Same sequences as
+    `recall_accuracy` with the same seed, so the count-weighted mean of the buckets equals it.
+
+    This is the probe that separates a sliding window (it simply cannot see a key more than W tokens
+    back) from top-k attention chosen by content (it can, if it picks the right keys).
+    """
+    was_training = model.training
+    model.eval()
+    ensure_length(model, seq_len)
+    g = torch.Generator().manual_seed(seed)
+    device = next(model.parameters()).device
+    edges = list(edges)
+    names = ([f"<{edges[0]}"] + [f"{lo}-{hi - 1}" for lo, hi in zip(edges, edges[1:])] + [f">={edges[-1]}"])
+    hit, total = torch.zeros(len(names)), torch.zeros(len(names))
+    for _ in range(n_batches):
+        x, y = mqar_batch(batch_size, seq_len, n_pairs, generator=g, **task)
+        logits, _ = model(x.to(device), all_logits=True)
+        mask = y != -100
+        ok = (logits.argmax(-1).cpu() == y)[mask].float()
+        bucket = torch.bucketize(query_distances(x, y, n_pairs)[mask], torch.tensor(edges), right=True)
+        hit.index_add_(0, bucket, ok)
+        total.index_add_(0, bucket, torch.ones_like(ok))
+    model.train(was_training)
+    return {n: ((h / c).item() if c > 0 else float("nan"), int(c)) for n, h, c in zip(names, hit, total)}

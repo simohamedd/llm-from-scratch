@@ -113,7 +113,8 @@ What this says, honestly:
 
 ## Exercises
 1. Run the multi-query associative-recall task from [recall-eval.md](recall-eval.md) with `dsa_topk` vs
-   `sliding_window` of the same size: the keys a query needs are *far* back. Who wins now?
+   `sliding_window` of the same size: the keys a query needs are *far* back. Who wins now? (Worked through in
+   [dsa-recall.md](dsa-recall.md).)
 2. Freeze the trunk during the dense warm-up (DeepSeek does) and train only the indexers. Does the switch to sparse
    still cost nothing?
 3. Replace the KL target with the attention of a *single* head instead of the sum over heads. How much recall do you lose?

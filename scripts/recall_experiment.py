@@ -1,4 +1,5 @@
-"""Recall + long-context evaluation: attention vs a 3:1 Gated DeltaNet hybrid vs all DeltaNet.
+"""Recall + long-context evaluation: attention vs a 3:1 Gated DeltaNet hybrid vs all DeltaNet
+(and, on MQAR, a sliding window vs DeepSeek Sparse Attention with the same number of keys).
 
     # 1) multi-query associative recall (synthetic, no data needed)
     python scripts/recall_experiment.py mqar --steps 2000 --seeds 0 1
@@ -11,12 +12,22 @@ mqar: trains each variant (same seed, same batches) on MQAR at --seq-len with --
 pairs, then reports exact-recall accuracy at 1×, 2×, 4× the training length (more noise between
 pairs and queries, RoPE positions never seen) and with 2× / 4× more pairs in 2× / 4× longer
 sequences (same density of pairs: memory capacity). Model: 4 layers, d_model 64, 2 heads of 32 dims (one DeltaNet state = 32 × 32).
+With --distance-edges it also splits the accuracy at every --lengths by how far back the needed pair is.
+
+    # 3) long-range recall with a fixed key budget: sliding window vs DSA top-k (docs/advanced/dsa-recall.md)
+    python scripts/recall_experiment.py mqar --seq-len 128 --variants attention window16 dsa16-warm300 \
+        --distance-edges 16 32 64 --lengths 1 2 4
+
+Variant names besides the fixed ones below: "window<W>" (sliding window of W keys, llm/sliding_window.py),
+"dsa<K>" (DeepSeek Sparse Attention, top-K keys picked by a lightning indexer, llm/sparse_attention.py) and
+"dsa<K>-warm<N>" (the same after N dense warm-up steps).
 
 lm: trains the nano preset on Tiny Shakespeare at context 128 and reports validation loss on
 windows of every --lengths (plain RoPE, no scaling — see docs/advanced/rope-scaling.md for that).
 """
 import argparse
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -27,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from llm.config import PRESETS, ModelConfig  # noqa: E402
 from llm.data import TokenDataset  # noqa: E402
 from llm.model import GPT  # noqa: E402
-from llm.recall import MQARDataset, lm_loss_by_length, recall_accuracy  # noqa: E402
+from llm.recall import MQARDataset, lm_loss_by_length, recall_accuracy, recall_by_distance  # noqa: E402
 from llm.tokenizer import BPETokenizer  # noqa: E402
 from llm.trainer import TrainConfig, train  # noqa: E402
 
@@ -36,9 +47,26 @@ RATIOS = {"attention": 0, "hybrid": 3, "deltanet": 99, "kda-hybrid": 3, "kda": 9
 GATES = {"kda-hybrid": "channel", "kda": "channel"}
 
 
-def fit(model, ds, a, seed, out):
+def parse_variant(kind: str) -> dict:
+    """Variant name -> ModelConfig overrides + dense warm-up steps ("_warm").
+
+    'attention' / 'hybrid' / ... -> DeltaNet ratio (+ gate); 'window16' -> sliding_window=16;
+    'dsa16' -> dsa_topk=16; 'dsa16-warm300' -> dsa_topk=16 with 300 dense warm-up steps.
+    """
+    if kind in RATIOS:
+        return {"deltanet_ratio": RATIOS[kind], "deltanet_gate": GATES.get(kind, "head"), "_warm": 0}
+    if kind.startswith("window") and kind[6:].isdigit():
+        return {"sliding_window": int(kind[6:]), "_warm": 0}
+    m = re.fullmatch(r"dsa(\d+)(?:-warm(\d+))?", kind)
+    if m:
+        return {"dsa_topk": int(m.group(1)), "_warm": int(m.group(2) or 0)}
+    raise argparse.ArgumentTypeError(f"unknown variant {kind!r}")
+
+
+def fit(model, ds, a, seed, out, dense_steps=0):
     tc = TrainConfig(max_steps=a.steps, batch_size=a.batch_size, lr=a.lr, seed=seed, eval_every=10**9, eval_iters=1,
-                     warmup_steps=min(100, a.steps // 10), weight_decay=a.weight_decay, out_dir=out)
+                     warmup_steps=min(100, a.steps // 10), weight_decay=a.weight_decay, out_dir=out,
+                     dsa_dense_steps=dense_steps)
     t0 = time.time()
     train(model, ds, tc, device="cpu", log=lambda *_: None)
     return time.time() - t0
@@ -50,19 +78,24 @@ def run_mqar(a):
     for seed in a.seeds:
         for kind in a.variants:
             ds = MQARDataset(a.seq_len, a.pairs, seed=seed, **task)
+            over = parse_variant(kind)
+            warm = over.pop("_warm")
             cfg = ModelConfig(vocab_size=ds.vocab_size, d_model=a.d_model, n_layers=4, n_heads=a.d_model // 32,
-                              n_kv_heads=1, context_length=a.seq_len, deltanet_ratio=RATIOS[kind],
-                              deltanet_gate=GATES.get(kind, "head"))
+                              n_kv_heads=1, context_length=a.seq_len, **over)
             torch.manual_seed(seed)
             model = GPT(cfg)
-            secs = fit(model, ds, a, seed, "checkpoints/recall_experiment")
+            secs = fit(model, ds, a, seed, "checkpoints/recall_experiment", dense_steps=warm)
             row = {"variant": kind, "seed": seed, "params": model.num_params(), "secs": secs}
             for m in a.lengths:
                 row[f"len_x{m}"] = recall_accuracy(model, a.seq_len * m, a.pairs, **task)
             for m in a.more_pairs:
                 row[f"pairs_x{m}"] = recall_accuracy(model, a.seq_len * m, a.pairs * m, **task)
+            if a.distance_edges:
+                for m in a.lengths:
+                    by = recall_by_distance(model, a.seq_len * m, a.pairs, a.distance_edges, **task)
+                    row.update({f"dist_x{m}_{b}": acc for b, (acc, _) in by.items()})
             rows.append(row)
-            cells = " | ".join(f"{k} {v:.3f}" for k, v in row.items() if k.startswith(("len_", "pairs_")))
+            cells = " | ".join(f"{k} {v:.3f}" for k, v in row.items() if k.startswith(("len_", "pairs_", "dist_")))
             print(f"seed {seed} | {kind:9s} | params {row['params']:,} | {cells} | {secs:.0f}s", flush=True)
     return rows
 
@@ -74,11 +107,12 @@ def run_lm(a):
     rows = []
     for seed in a.seeds:
         for kind in a.variants:
-            cfg = ModelConfig(**{**cfg0.to_dict(), "vocab_size": tok.vocab_size, "deltanet_ratio": RATIOS[kind],
-                               "deltanet_gate": GATES.get(kind, "head")})
+            over = parse_variant(kind)
+            warm = over.pop("_warm")
+            cfg = ModelConfig(**{**cfg0.to_dict(), "vocab_size": tok.vocab_size, **over})
             torch.manual_seed(seed)
             model = GPT(cfg)
-            secs = fit(model, ds, a, seed, "checkpoints/recall_experiment")
+            secs = fit(model, ds, a, seed, "checkpoints/recall_experiment", dense_steps=warm)
             losses = lm_loss_by_length(model, ds.splits["val"], a.lengths, n_windows=a.windows)
             rows.append({"variant": kind, "seed": seed, "secs": secs, **{f"loss_{n}": v for n, v in losses.items()}})
             cells = " | ".join(f"@{n} {v:.3f}" for n, v in losses.items())
@@ -86,10 +120,16 @@ def run_lm(a):
     return rows
 
 
+def _variant(kind: str) -> str:
+    parse_variant(kind)              # validate early, keep the name
+    return kind
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("task", choices=["mqar", "lm"])
-    ap.add_argument("--variants", nargs="+", default=["attention", "hybrid", "deltanet"], choices=list(RATIOS))
+    ap.add_argument("--variants", nargs="+", default=["attention", "hybrid", "deltanet"], type=_variant,
+                    help=f"{', '.join(RATIOS)}, window<W>, dsa<K> or dsa<K>-warm<N>")
     ap.add_argument("--seeds", type=int, nargs="+", default=[0])
     ap.add_argument("--steps", type=int, default=None, help="default: 2000 (mqar) / 400 (lm)")
     ap.add_argument("--batch-size", type=int, default=32)
@@ -102,7 +142,8 @@ def main():
     ap.add_argument("--n-keys", type=int, default=32)
     ap.add_argument("--n-values", type=int, default=32)
     ap.add_argument("--n-noise", type=int, default=8)
-    ap.add_argument("--more-pairs", type=int, nargs="+", default=[2, 4], help="also test this many × more pairs (in a this many × longer sequence)")
+    ap.add_argument("--more-pairs", type=int, nargs="*", default=[2, 4], help="also test this many × more pairs (in a this many × longer sequence)")
+    ap.add_argument("--distance-edges", type=int, nargs="*", default=[], help="also split recall by query→key distance at these edges")
     # both: mqar = multiples of --seq-len, lm = absolute lengths
     ap.add_argument("--lengths", type=int, nargs="+", default=None, help="default: 1 2 4 8 (mqar) / 128 256 512 (lm)")
     # lm
