@@ -60,6 +60,8 @@ class ModelConfig:
     dsa_topk: int = 0           # keys each query attends to, picked by a lightning indexer (DeepSeek-V3.2: 2048)
     dsa_index_heads: int = 4    # lightning-indexer heads (DeepSeek-V3.2: 64)
     dsa_index_weight: float = 1.0  # weight of the indexer's KL distillation loss (it trains only the indexer)
+    dsa_explore: int = 0        # training only: n random extra causal keys per query on top of the top-k (exploration)
+    dsa_kl_target: str = "selected"  # indexer KL against the attention on the "selected" keys (DeepSeek) or on "all" keys
 
     @property
     def head_dim(self) -> int:

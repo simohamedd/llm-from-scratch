@@ -260,6 +260,9 @@ class GPT(nn.Module):
         if cfg.dsa_topk > 0:
             if cfg.sliding_window > 0 or cfg.mla_kv_rank > 0 or cfg.grad_checkpoint:
                 raise NotImplementedError("dsa_topk is not implemented with sliding_window, MLA or grad_checkpoint")
+            if cfg.dsa_kl_target not in ("selected", "all") or cfg.dsa_explore < 0:
+                raise ValueError(f"dsa_kl_target must be 'selected' or 'all' (got {cfg.dsa_kl_target!r}), "
+                                 f"dsa_explore >= 0 (got {cfg.dsa_explore})")
             for b in self.blocks:
                 if isinstance(b.attn, Attention):
                     b.attn.indexer = make_indexer(cfg, b.attn.layer_idx)

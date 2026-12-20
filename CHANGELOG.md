@@ -3,6 +3,26 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-20 — DSA without a dense warm-up: 16 random exploration keys find the far pairs, an all-keys KL does not
+- `llm/sparse_attention.py`: `explore_mask` (the top-k plus n random unselected causal keys per query) and two opt-in
+  training-only knobs: `ModelConfig(dsa_explore=n)` (each query also reads n random keys it did not pick, and they enter
+  the indexer's KL target) and `ModelConfig(dsa_kl_target="all")` (attention stays sparse, the indexer is distilled
+  against the dense softmax of the same q·k on all keys). Defaults (`0`, `"selected"`) unchanged; eval / generation
+  always use the plain top-k; bad values are refused
+- `scripts/recall_experiment.py`: variants `dsa<K>-explore<n>`, `dsa<K>-klall`, combinable with `-warm<N>`
+- `tests/test_45_dsa_explore.py` (6 tests: defaults + config round-trip + refusals, `explore_mask` adds exactly
+  min(n, free) causal keys and is random, exploration is training-only and exploring every key = the dense warm-up's
+  loss, the KL gradient is zero on unpicked keys under DeepSeek's target but not under the all-keys target or for
+  explored keys, all-keys KL keeps the sparse logits and equals the dense KL in layer 0, variant parsing); full suite:
+  377 passed, 10 skipped (`tokenizers` / `transformers` not installed in this run)
+- Measured (MQAR length 128, 8 pairs, 4 layers d_model 64, k=16, 2,000 steps, no dense warm-up; guessing ≈ 0.13–0.2):
+  explore 16 on seed 0 **.998** (100 % at ≥ 64 tokens back), better than the 300-step warm-up past the training length
+  (4×: .764 vs .679; 16 pairs @256: .880 vs .792, dense .829); explore 4 .213 / .204 and explore 8 .215 stay at
+  guessing level; all-keys KL .206 / .213 does not help (likely because the sparse trunk never learns q·k for keys it
+  never reads, so there is nothing to distil). Seeds 1 / 2, where dense attention itself fails, fail for every variant.
+  Exploration doubles the keys read per query in training (32 vs 16); inference unchanged. New backlog item:
+  exploration schedule + threshold. Doc: `docs/advanced/dsa-explore.md`
+
 ## 2026-12-19 — DSA vs sliding window on long-range recall: same 16 keys, very different reach
 - `llm/recall.py`: `query_distances` (query position − position of its stored key in an MQAR batch) and
   `recall_by_distance` (exact recall split into distance buckets, same sequences as `recall_accuracy`, so the

@@ -102,7 +102,8 @@ What this says, honestly:
    window model need to match DSA, and how many keys does that cost at 4× length?
 2. Make the indexer find the pairs without a dense warm-up: add a small fraction of random *far* keys to every
    selection during training (exploration), or train the indexer against the dense attention on *all* keys for the
-   first steps while the main model is already sparse.
+   first steps while the main model is already sparse. (Done in [dsa-explore.md](dsa-explore.md): 16 random keys work,
+   the all-keys KL does not.)
 3. Shrink k to 8, then 4. Where does DSA break, and does it break on the key tokens or the value tokens first? Use
    `selection_recall` from `llm/sparse_attention.py` on the MQAR sequences to see what the indexer picks.
 4. Put the pairs in the *middle* of the sequence with queries on both sides. Do the queries before the pairs (that must

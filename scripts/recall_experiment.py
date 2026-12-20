@@ -20,7 +20,8 @@ With --distance-edges it also splits the accuracy at every --lengths by how far 
 
 Variant names besides the fixed ones below: "window<W>" (sliding window of W keys, llm/sliding_window.py),
 "dsa<K>" (DeepSeek Sparse Attention, top-K keys picked by a lightning indexer, llm/sparse_attention.py) and
-"dsa<K>-warm<N>" (the same after N dense warm-up steps).
+"dsa<K>-warm<N>" (the same after N dense warm-up steps), with optional "-explore<n>" (n random extra keys per
+query while training) and "-klall" (indexer distilled on all keys) suffixes (docs/advanced/dsa-explore.md).
 
 lm: trains the nano preset on Tiny Shakespeare at context 128 and reports validation loss on
 windows of every --lengths (plain RoPE, no scaling — see docs/advanced/rope-scaling.md for that).
@@ -51,15 +52,22 @@ def parse_variant(kind: str) -> dict:
     """Variant name -> ModelConfig overrides + dense warm-up steps ("_warm").
 
     'attention' / 'hybrid' / ... -> DeltaNet ratio (+ gate); 'window16' -> sliding_window=16;
-    'dsa16' -> dsa_topk=16; 'dsa16-warm300' -> dsa_topk=16 with 300 dense warm-up steps.
+    'dsa16' -> dsa_topk=16; 'dsa16-warm300' -> dsa_topk=16 with 300 dense warm-up steps;
+    'dsa16-explore4' -> + 4 random extra keys per query in training; 'dsa16-klall' -> indexer KL on all keys
+    (suffixes combine in that order: 'dsa16-warm100-explore4-klall').
     """
     if kind in RATIOS:
         return {"deltanet_ratio": RATIOS[kind], "deltanet_gate": GATES.get(kind, "head"), "_warm": 0}
     if kind.startswith("window") and kind[6:].isdigit():
         return {"sliding_window": int(kind[6:]), "_warm": 0}
-    m = re.fullmatch(r"dsa(\d+)(?:-warm(\d+))?", kind)
+    m = re.fullmatch(r"dsa(\d+)(?:-warm(\d+))?(?:-explore(\d+))?(-klall)?", kind)
     if m:
-        return {"dsa_topk": int(m.group(1)), "_warm": int(m.group(2) or 0)}
+        over = {"dsa_topk": int(m.group(1)), "_warm": int(m.group(2) or 0)}
+        if m.group(3):
+            over["dsa_explore"] = int(m.group(3))
+        if m.group(4):
+            over["dsa_kl_target"] = "all"
+        return over
     raise argparse.ArgumentTypeError(f"unknown variant {kind!r}")
 
 
@@ -129,7 +137,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("task", choices=["mqar", "lm"])
     ap.add_argument("--variants", nargs="+", default=["attention", "hybrid", "deltanet"], type=_variant,
-                    help=f"{', '.join(RATIOS)}, window<W>, dsa<K> or dsa<K>-warm<N>")
+                    help=f"{', '.join(RATIOS)}, window<W>, dsa<K>[-warm<N>][-explore<n>][-klall]")
     ap.add_argument("--seeds", type=int, nargs="+", default=[0])
     ap.add_argument("--steps", type=int, default=None, help="default: 2000 (mqar) / 400 (lm)")
     ap.add_argument("--batch-size", type=int, default=32)

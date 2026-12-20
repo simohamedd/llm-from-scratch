@@ -35,6 +35,19 @@ ordinary dense attention, so it computes as much as dense attention (a real spee
 that only loads the selected keys, like DeepSeek's FlashMLA sparse kernel). Single-token decoding
 does gather just the k selected keys. The point here is the *mechanism* and what it costs in quality.
 
+The blind spot of that loss (docs/advanced/dsa-explore.md). The KL target only covers keys the
+indexer *already* picked. If a key it never picks matters, nothing ever tells it so: on a recall task
+where the answer sits 100 tokens back, DSA sparse from step 0 never finds it. Two opt-in fixes that
+let the indexer discover keys on its own, without a dense warm-up:
+
+  * ModelConfig(dsa_explore=n): during training each query also reads n random causal keys it did not
+    pick (epsilon-greedy for attention). The main attention can now see them, and because they are
+    part of the selection they enter the KL target — a useful random key gets attention mass and
+    the indexer is pulled towards it. Evaluation / generation use the plain top-k.
+  * ModelConfig(dsa_kl_target="all"): the attention stays sparse, but the indexer is distilled
+    against what the main attention *would* do on all keys (the dense softmax of the same q·k).
+    Costs one dense score matrix per layer in training — the thing DSA wanted to avoid at 128K.
+
 Opt-in through ModelConfig(dsa_topk=k > 0); default (0) is the plain Chapter 2 model.
 """
 from __future__ import annotations
@@ -60,6 +73,8 @@ class LightningIndexer(nn.Module):
         self.wk = nn.Linear(cfg.d_model, self.dim, bias=False)                  # one shared key (MQA)
         self.k_norm = nn.LayerNorm(self.dim)                                    # DeepSeek normalises k
         self.w = nn.Linear(cfg.d_model, self.n_heads, bias=False)               # per-token head weights
+        self.explore = cfg.dsa_explore        # random extra keys per query while training
+        self.kl_all = cfg.dsa_kl_target == "all"  # distil against the dense attention on all keys
         self.sparse = True                    # False = dense warm-up: attend to everything, still learn
         self.loss: torch.Tensor | None = None  # KL distillation loss of the last training forward
 
@@ -106,6 +121,19 @@ def topk_mask(scores: torch.Tensor, allowed: torch.Tensor, k: int) -> torch.Tens
     return sel & allowed                  # rows with < k allowed keys: drop the -inf picks
 
 
+def explore_mask(sel: torch.Tensor, allowed: torch.Tensor, n: int,
+                 generator: torch.Generator | None = None) -> torch.Tensor:
+    """`sel` plus n random allowed keys per query that `sel` did not already contain.
+
+    Uniform over the unselected causal keys (fewer if there are fewer). sel / allowed: (B, T, S) bool.
+    """
+    if n <= 0:
+        return sel
+    free = allowed & ~sel
+    r = torch.rand(sel.shape, generator=generator, device=sel.device if generator is None else "cpu")
+    return sel | topk_mask(r.to(sel.device), free, n)
+
+
 def indexer_kl(q: torch.Tensor, k: torch.Tensor, scores: torch.Tensor, sel: torch.Tensor,
                cap: float = 0.0) -> torch.Tensor:
     """KL( main attention, summed over heads, on the selected keys || softmax(index scores) ).
@@ -137,8 +165,10 @@ def sparse_attention(attn, x, q, k, v, cos, sin, cache, base: torch.Tensor) -> t
     allowed = base[:, 0].expand(B, T, S)
     sel = topk_mask(scores, allowed, ix.topk) if ix.sparse else allowed
     cap, sinks = attn.cfg.attn_softcap, None if attn.sinks is None else attn.sinks()
+    if attn.training and ix.sparse and ix.explore > 0:   # exploration: read a few keys the indexer did not pick
+        sel = explore_mask(sel, allowed, ix.explore)
     if attn.training and torch.is_grad_enabled():
-        ix.loss = indexer_kl(q.detach(), k.detach(), scores, sel, cap)
+        ix.loss = indexer_kl(q.detach(), k.detach(), scores, allowed if ix.kl_all else sel, cap)
     if T == 1 and ix.sparse and ix.topk < S:
         # decoding: really load only the k selected keys / values
         kk = min(ix.topk, S)
