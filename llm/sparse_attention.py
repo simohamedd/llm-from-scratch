@@ -48,6 +48,11 @@ let the indexer discover keys on its own, without a dense warm-up:
     against what the main attention *would* do on all keys (the dense softmax of the same q·k).
     Costs one dense score matrix per layer in training — the thing DSA wanted to avoid at 128K.
 
+Exploration only has to *start* the lookup (docs/advanced/dsa-explore-schedule.md): with
+TrainConfig(dsa_explore_anneal=N) the number of random keys decays linearly from dsa_explore to 0 over
+the first N steps (`explore_at`), so later steps read only the top-k. `stored_pair_probe` in
+llm/recall.py checks whether the indexer actually picks the key a recall query needs.
+
 Opt-in through ModelConfig(dsa_topk=k > 0); default (0) is the plain Chapter 2 model.
 """
 from __future__ import annotations
@@ -189,6 +194,24 @@ def indexers(model) -> list[LightningIndexer]:
     return [b.attn.indexer for b in model.blocks if getattr(b.attn, "indexer", None) is not None]
 
 
+def explore_at(step: int, start: int, anneal_steps: int) -> int:
+    """Exploration keys at `step`: `start` decayed linearly to 0 over `anneal_steps` (0 = no decay).
+
+    explore_at(0, 32, 500) = 32, explore_at(250, 32, 500) = 16, explore_at(>=500, 32, 500) = 0.
+    Average over a T-step run: start * min(N, T) / (2T) keys (+ the rounding), vs `start` without decay.
+    """
+    if anneal_steps <= 0:
+        return start
+    return max(0, round(start * (1 - step / anneal_steps)))
+
+
+def set_explore(model, n: int):
+    """Set the number of random exploration keys of every indexer (training only, see explore_mask)."""
+    for ix in indexers(model):
+        ix.explore = n
+    return model
+
+
 def set_sparse(model, enabled: bool):
     """Switch every indexer between sparse top-k attention and the dense warm-up."""
     for ix in indexers(model):
@@ -211,17 +234,7 @@ def selection_recall(model, idx: torch.Tensor, skip: int | None = None) -> dict[
     from .gated_attention import attention_probs
     from .model import Attention
     probs = attention_probs(model, idx)                                  # dense, (B, H, T, T) per layer
-    inputs = []
-    hooks = [b.attn.register_forward_hook(lambda m, a, out: inputs.append(a[0]))
-             for b in model.blocks if isinstance(b.attn, Attention)]
-    try:
-        was = model.training
-        model.eval()
-        model(idx)
-        model.train(was)
-    finally:
-        for h in hooks:
-            h.remove()
+    inputs = _attention_inputs(model, idx)
     B, T = idx.shape
     cos, sin = model.rope_cos[:T], model.rope_sin[:T]
     causal = torch.ones(T, T, dtype=torch.bool, device=idx.device).tril()[None].expand(B, T, T)
@@ -243,3 +256,32 @@ def selection_recall(model, idx: torch.Tensor, skip: int | None = None) -> dict[
         for name, sel in sels.items():
             out[name].append((mass * sel)[:, start:].sum(-1).mean().item())
     return out
+
+
+def _attention_inputs(model, idx: torch.Tensor) -> list[torch.Tensor]:
+    """The input hidden states of every softmax-attention layer for an eval forward of idx."""
+    from .model import Attention
+    inputs = []
+    hooks = [b.attn.register_forward_hook(lambda m, a, out: inputs.append(a[0]))
+             for b in model.blocks if isinstance(b.attn, Attention)]
+    try:
+        was = model.training
+        model.eval()
+        model(idx)
+        model.train(was)
+    finally:
+        for h in hooks:
+            h.remove()
+    return inputs
+
+
+@torch.no_grad()
+def indexer_masks(model, idx: torch.Tensor) -> list[torch.Tensor]:
+    """The top-k keys each indexer picks for idx (eval: no exploration), one (B, T, T) bool per DSA layer."""
+    from .model import Attention
+    B, T = idx.shape
+    cos, sin = model.rope_cos[:T], model.rope_sin[:T]
+    causal = torch.ones(T, T, dtype=torch.bool, device=idx.device).tril()[None].expand(B, T, T)
+    attn_blocks = [b for b in model.blocks if isinstance(b.attn, Attention)]
+    return [topk_mask(b.attn.indexer(x, cos, sin), causal, b.attn.indexer.topk)
+            for b, x in zip(attn_blocks, _attention_inputs(model, idx)) if b.attn.indexer is not None]

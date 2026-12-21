@@ -91,6 +91,10 @@ What this says, honestly:
   is unchanged. On CPU, where the selection is a mask on dense attention, steps took about as long as plain DSA
   (685–733 s per 2,000-step run, two runs sharing 2 cores); the all-keys KL runs were faster (579–595 s).
 
+**Follow-up:** [DSA exploration schedule](dsa-explore-schedule.md) answers exercises 1–3: the threshold is between
+8 and 12 keys, a decaying burst (32 → 0 over 500 steps) works with 4 extra keys on average, and the all-keys-KL
+model's indexer does find the answers — its trunk never forms the induction head.
+
 ## Exercises
 1. Find the threshold: run `dsa16-explore12`, and `dsa8-explore8` (is the useful ratio "as many random keys as picked
    keys", or an absolute number?).

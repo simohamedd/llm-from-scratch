@@ -21,7 +21,10 @@ With --distance-edges it also splits the accuracy at every --lengths by how far 
 Variant names besides the fixed ones below: "window<W>" (sliding window of W keys, llm/sliding_window.py),
 "dsa<K>" (DeepSeek Sparse Attention, top-K keys picked by a lightning indexer, llm/sparse_attention.py) and
 "dsa<K>-warm<N>" (the same after N dense warm-up steps), with optional "-explore<n>" (n random extra keys per
-query while training) and "-klall" (indexer distilled on all keys) suffixes (docs/advanced/dsa-explore.md).
+query while training), "-anneal<N>" (those n keys decay linearly to 0 over the first N steps,
+docs/advanced/dsa-explore-schedule.md) and "-klall" (indexer distilled on all keys) suffixes (docs/advanced/dsa-explore.md).
+With --probe, DSA variants also report per layer whether the indexer picks the answer of each query
+(llm/recall.py stored_pair_probe).
 
 lm: trains the nano preset on Tiny Shakespeare at context 128 and reports validation loss on
 windows of every --lengths (plain RoPE, no scaling — see docs/advanced/rope-scaling.md for that).
@@ -39,7 +42,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from llm.config import PRESETS, ModelConfig  # noqa: E402
 from llm.data import TokenDataset  # noqa: E402
 from llm.model import GPT  # noqa: E402
-from llm.recall import MQARDataset, lm_loss_by_length, recall_accuracy, recall_by_distance  # noqa: E402
+from llm.recall import (MQARDataset, lm_loss_by_length, recall_accuracy, recall_by_distance,  # noqa: E402
+                        stored_pair_probe)
 from llm.tokenizer import BPETokenizer  # noqa: E402
 from llm.trainer import TrainConfig, train  # noqa: E402
 
@@ -49,32 +53,35 @@ GATES = {"kda-hybrid": "channel", "kda": "channel"}
 
 
 def parse_variant(kind: str) -> dict:
-    """Variant name -> ModelConfig overrides + dense warm-up steps ("_warm").
+    """Variant name -> ModelConfig overrides + dense warm-up steps ("_warm") + exploration decay steps ("_anneal").
 
     'attention' / 'hybrid' / ... -> DeltaNet ratio (+ gate); 'window16' -> sliding_window=16;
     'dsa16' -> dsa_topk=16; 'dsa16-warm300' -> dsa_topk=16 with 300 dense warm-up steps;
     'dsa16-explore4' -> + 4 random extra keys per query in training; 'dsa16-klall' -> indexer KL on all keys
-    (suffixes combine in that order: 'dsa16-warm100-explore4-klall').
+    'dsa16-explore32-anneal500' -> the 32 exploration keys decay to 0 over the first 500 steps
+    (suffixes combine in that order: 'dsa16-warm100-explore4-anneal500-klall').
     """
     if kind in RATIOS:
         return {"deltanet_ratio": RATIOS[kind], "deltanet_gate": GATES.get(kind, "head"), "_warm": 0}
     if kind.startswith("window") and kind[6:].isdigit():
         return {"sliding_window": int(kind[6:]), "_warm": 0}
-    m = re.fullmatch(r"dsa(\d+)(?:-warm(\d+))?(?:-explore(\d+))?(-klall)?", kind)
+    m = re.fullmatch(r"dsa(\d+)(?:-warm(\d+))?(?:-explore(\d+)(?:-anneal(\d+))?)?(-klall)?", kind)
     if m:
         over = {"dsa_topk": int(m.group(1)), "_warm": int(m.group(2) or 0)}
         if m.group(3):
             over["dsa_explore"] = int(m.group(3))
         if m.group(4):
+            over["_anneal"] = int(m.group(4))
+        if m.group(5):
             over["dsa_kl_target"] = "all"
         return over
     raise argparse.ArgumentTypeError(f"unknown variant {kind!r}")
 
 
-def fit(model, ds, a, seed, out, dense_steps=0):
+def fit(model, ds, a, seed, out, dense_steps=0, anneal=0):
     tc = TrainConfig(max_steps=a.steps, batch_size=a.batch_size, lr=a.lr, seed=seed, eval_every=10**9, eval_iters=1,
                      warmup_steps=min(100, a.steps // 10), weight_decay=a.weight_decay, out_dir=out,
-                     dsa_dense_steps=dense_steps)
+                     dsa_dense_steps=dense_steps, dsa_explore_anneal=anneal)
     t0 = time.time()
     train(model, ds, tc, device="cpu", log=lambda *_: None)
     return time.time() - t0
@@ -87,12 +94,12 @@ def run_mqar(a):
         for kind in a.variants:
             ds = MQARDataset(a.seq_len, a.pairs, seed=seed, **task)
             over = parse_variant(kind)
-            warm = over.pop("_warm")
+            warm, anneal = over.pop("_warm"), over.pop("_anneal", 0)
             cfg = ModelConfig(vocab_size=ds.vocab_size, d_model=a.d_model, n_layers=4, n_heads=a.d_model // 32,
                               n_kv_heads=1, context_length=a.seq_len, **over)
             torch.manual_seed(seed)
             model = GPT(cfg)
-            secs = fit(model, ds, a, seed, "checkpoints/recall_experiment", dense_steps=warm)
+            secs = fit(model, ds, a, seed, "checkpoints/recall_experiment", dense_steps=warm, anneal=anneal)
             row = {"variant": kind, "seed": seed, "params": model.num_params(), "secs": secs}
             for m in a.lengths:
                 row[f"len_x{m}"] = recall_accuracy(model, a.seq_len * m, a.pairs, **task)
@@ -102,9 +109,15 @@ def run_mqar(a):
                 for m in a.lengths:
                     by = recall_by_distance(model, a.seq_len * m, a.pairs, a.distance_edges, **task)
                     row.update({f"dist_x{m}_{b}": acc for b, (acc, _) in by.items()})
+            if a.probe and cfg.dsa_topk > 0:
+                probe = stored_pair_probe(model, a.seq_len, a.pairs, **task)
+                row.update({f"probe_{name}": vals for name, vals in probe.items()})
             rows.append(row)
             cells = " | ".join(f"{k} {v:.3f}" for k, v in row.items() if k.startswith(("len_", "pairs_", "dist_")))
             print(f"seed {seed} | {kind:9s} | params {row['params']:,} | {cells} | {secs:.0f}s", flush=True)
+            for k, v in row.items():
+                if k.startswith("probe_"):
+                    print(f"    {k[6:]:10s} per layer: " + " ".join(f"{x:.3f}" for x in v), flush=True)
     return rows
 
 
@@ -116,11 +129,11 @@ def run_lm(a):
     for seed in a.seeds:
         for kind in a.variants:
             over = parse_variant(kind)
-            warm = over.pop("_warm")
+            warm, anneal = over.pop("_warm"), over.pop("_anneal", 0)
             cfg = ModelConfig(**{**cfg0.to_dict(), "vocab_size": tok.vocab_size, **over})
             torch.manual_seed(seed)
             model = GPT(cfg)
-            secs = fit(model, ds, a, seed, "checkpoints/recall_experiment", dense_steps=warm)
+            secs = fit(model, ds, a, seed, "checkpoints/recall_experiment", dense_steps=warm, anneal=anneal)
             losses = lm_loss_by_length(model, ds.splits["val"], a.lengths, n_windows=a.windows)
             rows.append({"variant": kind, "seed": seed, "secs": secs, **{f"loss_{n}": v for n, v in losses.items()}})
             cells = " | ".join(f"@{n} {v:.3f}" for n, v in losses.items())
@@ -137,7 +150,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("task", choices=["mqar", "lm"])
     ap.add_argument("--variants", nargs="+", default=["attention", "hybrid", "deltanet"], type=_variant,
-                    help=f"{', '.join(RATIOS)}, window<W>, dsa<K>[-warm<N>][-explore<n>][-klall]")
+                    help=f"{', '.join(RATIOS)}, window<W>, dsa<K>[-warm<N>][-explore<n>[-anneal<N>]][-klall]")
     ap.add_argument("--seeds", type=int, nargs="+", default=[0])
     ap.add_argument("--steps", type=int, default=None, help="default: 2000 (mqar) / 400 (lm)")
     ap.add_argument("--batch-size", type=int, default=32)
@@ -152,6 +165,7 @@ def main():
     ap.add_argument("--n-noise", type=int, default=8)
     ap.add_argument("--more-pairs", type=int, nargs="*", default=[2, 4], help="also test this many × more pairs (in a this many × longer sequence)")
     ap.add_argument("--distance-edges", type=int, nargs="*", default=[], help="also split recall by query→key distance at these edges")
+    ap.add_argument("--probe", action="store_true", help="DSA variants: does the indexer pick each query's answer (per layer)")
     # both: mqar = multiples of --seq-len, lm = absolute lengths
     ap.add_argument("--lengths", type=int, nargs="+", default=None, help="default: 1 2 4 8 (mqar) / 128 256 512 (lm)")
     # lm

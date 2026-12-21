@@ -174,3 +174,57 @@ def recall_by_distance(model, seq_len: int, n_pairs: int, edges, n_batches: int 
         total.index_add_(0, bucket, torch.ones_like(ok))
     model.train(was_training)
     return {n: ((h / c).item() if c > 0 else float("nan"), int(c)) for n, h, c in zip(names, hit, total)}
+
+
+def answer_positions(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    """(B, T, T) bool: for each scored query t, the earlier positions p < t that hold its answer.
+
+    That is every value token right after an earlier copy of the same key (x[p−1] == x[t]): the
+    stored pair, plus any earlier query of the same pair. An induction head attends exactly there.
+    """
+    B, T = x.shape
+    prev = torch.cat([torch.full((B, 1), -1, dtype=x.dtype), x[:, :-1]], dim=1)    # token before each position
+    same = prev[:, None, :] == x[:, :, None]                                         # (B, T, T): x[p-1] == x[t]
+    earlier = torch.ones(T, T, dtype=torch.bool).tril(-1)
+    return same & earlier & (y != -100)[:, :, None]
+
+
+@torch.no_grad()
+def stored_pair_probe(model, seq_len: int, n_pairs: int, n_batches: int = 2, batch_size: int = 32,
+                      seed: int = 123, **task) -> dict[str, list[float]]:
+    """Per DSA layer, on MQAR queries: does the indexer pick the answer, and does attention want it?
+
+      * "hit"        — share of queries whose top-k contains an answer position (`answer_positions`)
+      * "dense_mass" — dense softmax attention mass (mean over heads) on the answer positions:
+                       does the trunk's q·k point at the answer at all, if it were allowed to read it?
+      * "kept_mass"  — `selection_recall`'s indexer number: share of the dense mass the top-k keeps
+
+    Separates "the indexer fails to find the key" (low hit, high dense_mass) from "the trunk never
+    learned to look for it" (low dense_mass: nothing for the indexer to imitate).
+    """
+    from .gated_attention import attention_probs
+    from .model import Attention
+    from .sparse_attention import indexer_masks, selection_recall
+    was_training = model.training
+    model.eval()
+    ensure_length(model, seq_len)
+    g = torch.Generator().manual_seed(seed)
+    device = next(model.parameters()).device
+    sums: dict[str, list[float]] = {"hit": [], "dense_mass": [], "kept_mass": []}
+    for _ in range(n_batches):
+        x, y = mqar_batch(batch_size, seq_len, n_pairs, generator=g, **task)
+        ans = answer_positions(x, y).to(device)
+        q = (y != -100).to(device)
+        x = x.to(device)
+        sels = indexer_masks(model, x)
+        attn = [b for b in model.blocks if isinstance(b.attn, Attention)]
+        probs = [p for b, p in zip(attn, attention_probs(model, x)) if b.attn.indexer is not None]
+        kept = selection_recall(model, x)["indexer"]
+        hit = [((s & ans).any(-1)[q].float().mean().item()) for s in sels]
+        mass = [((p.float().mean(1) * ans).sum(-1)[q].mean().item()) for p in probs]
+        for name, vals in (("hit", hit), ("dense_mass", mass), ("kept_mass", kept)):
+            if not sums[name]:
+                sums[name] = [0.0] * len(vals)
+            sums[name] = [a + v / n_batches for a, v in zip(sums[name], vals)]
+    model.train(was_training)
+    return sums

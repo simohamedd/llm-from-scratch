@@ -3,6 +3,29 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-21 — DSA exploration schedule: 4 random keys on average are enough if they come early; the all-keys KL fails in the trunk
+- `llm/sparse_attention.py`: `explore_at(step, start, N)` (linear decay of the exploration keys to 0 over N steps),
+  `set_explore`, `indexer_masks` (the eval top-k of every DSA layer); `selection_recall` now shares the
+  input-capturing helper `_attention_inputs` (same numbers)
+- `llm/trainer.py`: `TrainConfig(dsa_explore_anneal=0)` — when > 0, `ModelConfig.dsa_explore` is the starting number of
+  random keys and decays to 0 over that many steps; refused on a model without exploration. Default unchanged
+- `llm/recall.py`: `answer_positions` (the earlier positions holding each MQAR query's answer) and `stored_pair_probe`
+  (per DSA layer: does the top-k contain the answer, dense attention mass on the answer, kept dense mass)
+- `scripts/recall_experiment.py`: variants `dsa<K>-explore<n>-anneal<N>`, flag `--probe`
+- `tests/test_46_dsa_explore_schedule.py` (6 tests: schedule values + `set_explore`, the trainer sets 8, 6, 4, 2, 0, …
+  per step and refuses a model with nothing to anneal, answer positions hold the right value right after a copy of the
+  key and include the stored pair, `indexer_masks` is causal with exactly min(k, t+1) keys and no exploration in eval,
+  probe bounds + full selection hits every answer, variant parsing); full suite: 383 passed, 10 skipped
+  (`tokenizers` / `transformers` not installed in this run)
+- Measured (MQAR length 128, 8 pairs, 4 layers d_model 64, k=16, 2,000 steps, seed 0, no dense warm-up; guessing ≈
+  0.13–0.2): explore 12 **1.000** (explore 8 was .215, so the threshold is between 8 and 12); explore 32 → 0 over 500
+  steps **.998** (4× length .775, 2× pairs .914) and 16 → 0 over 1,000 steps **.998** (.816 / .872), both with 4 extra
+  keys per query on average (constant explore 4 fails) and at least as good as constant explore 16 (rerun: .998 / .764
+  / .880, identical to yesterday). Probe: in every model, failing or not, layers 0–1's indexers pick an answer for
+  100 % of queries; in the successful models layer 1's dense attention puts .84–.87 of its mass on the answer, in plain
+  DSA and the all-keys-KL model only .11–.12 — the trunk never formed the induction head, the indexer is not the
+  bottleneck. New backlog item: log the probe during training. Doc: `docs/advanced/dsa-explore-schedule.md`
+
 ## 2026-12-20 — DSA without a dense warm-up: 16 random exploration keys find the far pairs, an all-keys KL does not
 - `llm/sparse_attention.py`: `explore_mask` (the top-k plus n random unselected causal keys per query) and two opt-in
   training-only knobs: `ModelConfig(dsa_explore=n)` (each query also reads n random keys it did not pick, and they enter

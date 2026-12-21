@@ -44,6 +44,7 @@ class TrainConfig:
     decay_frac: float = 0.2      # wsd: fraction of max_steps spent decaying
     decay_shape: str = "sqrt"    # wsd: "linear" | "cosine" | "sqrt" (1-sqrt)
     dsa_dense_steps: int = 0     # DeepSeek Sparse Attention: dense warm-up steps before top-k (llm/sparse_attention.py)
+    dsa_explore_anneal: int = 0  # DSA: decay the dsa_explore random keys linearly to 0 over this many steps (0 = constant)
 
 
 def pick_device() -> str:
@@ -123,8 +124,13 @@ def train(model: GPT, dataset, tc: TrainConfig, device: str | None = None, log=p
     if env.enabled:
         log(f"data-parallel: world_size={env.world_size} backend={env.backend} "
             f"global batch={tc.batch_size * tc.grad_accum * env.world_size}")
+    if tc.dsa_explore_anneal > 0 and (model.cfg.dsa_topk <= 0 or model.cfg.dsa_explore <= 0):
+        raise ValueError("dsa_explore_anneal needs a DSA model with dsa_explore > 0 (the starting number of keys)")
     t0 = time.time()
     for step in range(tc.max_steps + 1):
+        if tc.dsa_explore_anneal > 0:            # exploration schedule: dsa_explore random keys -> 0
+            from .sparse_attention import explore_at, set_explore
+            set_explore(model, explore_at(step, model.cfg.dsa_explore, tc.dsa_explore_anneal))
         if tc.dsa_dense_steps > 0:               # dense warm-up while the indexers learn, then sparse
             from .sparse_attention import set_sparse
             set_sparse(model, step >= tc.dsa_dense_steps)
