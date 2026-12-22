@@ -50,6 +50,11 @@ Whether merging is cheaper depends on shapes: W_qlat has H·d_c·d_in entries ve
 H·head_dim·(d_in + d_c) unmerged, so it pays when d_c ≲ head_dim (and costs more when d_c ≫ head_dim,
 which is why real kernels sometimes keep W_uk separate).
 
+DeepSeek Sparse Attention on top (DeepSeek-V3.2, docs/advanced/dsa-mla.md). With dsa_topk = k a
+lightning indexer scores the cached tokens and `_select` keeps the top-k: in training / prefill as a
+mask, and when decoding one token by *gathering* the k chosen latents c_kv (and rotary keys) out of
+the cache, so the absorbed attention reads k · (d_c + d_r) numbers per layer instead of S · (d_c + d_r).
+
 Opt-in: ModelConfig(mla_kv_rank=d_c, mla_rope_dim=d_r, mla_q_rank=d_q). mla_kv_rank = 0 (default)
 keeps the GQA attention of Chapter 2. Works with the KV cache, sliding windows and attention soft-capping.
 """
@@ -105,6 +110,8 @@ class MLAttention(nn.Module):
         # precomputed absorbed weights for decoding (None until merge_weights() is called)
         for name in ("w_qlat", "w_qrope", "w_ov"):
             self.register_buffer(name, None, persistent=False)
+        # DeepSeek Sparse Attention: a lightning indexer, attached by GPT after the trunk is initialised
+        self.indexer = None
 
     @property
     def q_proj(self) -> nn.Module:
@@ -155,6 +162,8 @@ class MLAttention(nn.Module):
             c_kv, k_rope = cache.update(self.layer_idx, c_kv, k_rope)
         # left-padded batch: causal/window mask AND "key is not a pad" (None otherwise)
         pad_mask = padded_attention_mask(T, c_kv.shape[2], self.window, cache, device=x.device)
+        if self.indexer is not None:   # DSA: only the indexer's top-k latents (gathered when decoding)
+            c_kv, k_rope, pad_mask = self._select(x, qin, c_kv, k_rope, cos, sin, cache, pad_mask)
         if absorb is None:      # default: absorbed weights for generation, naive path for training
             absorb = cache is not None and not self.training
         if absorb and self.merged:   # fastest path: two fused matmuls, no per-head einsums
@@ -170,6 +179,57 @@ class MLAttention(nn.Module):
         else:
             y = self._naive(q_nope, q_rope, c_kv, k_rope, cache, pad_mask)
         return self.wo(y.transpose(1, 2).contiguous().view(B, T, -1))
+
+    def latent_logits(self, qin, c_kv, k_rope, cos, sin) -> torch.Tensor:
+        """Main attention logits (B, H, T, S) computed in latent space: (q_lat·c + q_rope·k_rope)·scale.
+
+        Same numbers as the naive q·k (absorption is exact), soft-capped like the real attention.
+        """
+        B, T = qin.shape[:2]
+        q = self.q_proj(qin).view(B, T, self.H, self.hd + self.dr).transpose(1, 2)
+        q_nope, q_rope = q.split([self.hd, self.dr], dim=-1)
+        w_uk = self.w_ukv.weight.view(self.H, 2 * self.hd, self.dc)[:, :self.hd]
+        q_lat = torch.einsum("bhtd,hdc->bhtc", q_nope, w_uk)
+        s = q_lat @ c_kv.transpose(-2, -1) + apply_rope(q_rope, cos, sin) @ k_rope.transpose(-2, -1)
+        return softcap(s * self.scale, self.cfg.attn_softcap)
+
+    def dense_logits(self, x, cos, sin) -> torch.Tensor:
+        """Unmasked logits (B, H, T, T) of a cache-less forward of x (for probes, gated_attention.attention_probs)."""
+        c_kv, k_rope = self.w_dkv(x).split([self.dc, self.dr], dim=-1)
+        c_kv = self.kv_norm(c_kv).unsqueeze(1)
+        k_rope = apply_rope(k_rope.unsqueeze(1), cos, sin)
+        return self.latent_logits(self.query_input(x), c_kv, k_rope, cos, sin)
+
+    def _select(self, x, qin, c_kv, k_rope, cos, sin, cache, pad_mask):
+        """DeepSeek Sparse Attention: which cached latents this step's queries may read.
+
+        Returns (c_kv, k_rope, mask). Training / prefill: all latents + the top-k mask (B, 1, T, S).
+        Decoding one token: only the k selected latents and rotary keys, gathered from the cache,
+        + a (B, 1, 1, k) mask (False where a row had fewer than k real keys, e.g. padding).
+        Also sets the indexer's KL distillation loss in training (sparse_attention.indexer_kl).
+        """
+        from .sparse_attention import explore_mask, indexer_kl_from_logits, topk_indices, topk_mask
+        ix = self.indexer
+        B, T = x.shape[:2]
+        S = c_kv.shape[2]
+        base = pad_mask if pad_mask is not None else attention_mask(T, S, device=x.device)[None, None]
+        scores = ix(x.detach(), cos, sin, cache)                    # detached: trains only via L_I
+        allowed = base[:, 0].expand(B, T, S)
+        sel = topk_mask(scores, allowed, ix.topk) if ix.sparse else allowed
+        if self.training and ix.sparse and ix.explore > 0:          # exploration (sparse_attention.py)
+            sel = explore_mask(sel, allowed, ix.explore)
+        if self.training and torch.is_grad_enabled():
+            with torch.no_grad():
+                logits = self.latent_logits(qin.detach(), c_kv.detach(), k_rope.detach(), cos, sin)
+            ix.loss = indexer_kl_from_logits(logits, scores, allowed if ix.kl_all else sel)
+        if T == 1 and ix.sparse and ix.topk < S:
+            idx = topk_indices(scores, allowed, ix.topk)[:, 0]                      # (B, k)
+            ok = allowed[:, 0].gather(1, idx)                                       # (B, k)
+
+            def gather(t):                                                          # (B, 1, S, d) -> (B, 1, k, d)
+                return t.gather(2, idx[:, None, :, None].expand(B, 1, idx.shape[1], t.shape[-1]))
+            return gather(c_kv), gather(k_rope), ok[:, None, None, :]
+        return c_kv, k_rope, sel[:, None]
 
     def _naive(self, q_nope, q_rope, c_kv, k_rope, cache, pad_mask=None):
         """Up-project the latents into full per-head keys/values, then ordinary attention."""

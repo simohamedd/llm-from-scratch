@@ -58,8 +58,8 @@ where the KL is computed on the selected set `S_t` only.
 - `selection_recall(model, idx)` — how much of the **dense** attention mass the top-k keeps when picked by the indexer,
   by recency (a sliding window of `k`) or at random.
 - Indexers are built **after** the trunk is initialised, so a DSA model starts from exactly the dense model's weights.
-  Not combined with sliding windows, MLA (DeepSeek's actual pairing — a follow-up) or gradient checkpointing; those
-  raise `NotImplementedError`, as does Hugging Face export.
+  Not combined with sliding windows or gradient checkpointing; those raise `NotImplementedError`, as does Hugging Face
+  export. On top of MLA (DeepSeek's actual pairing) it works too: see [DSA on MLA](dsa-mla.md).
 
 Honest note on speed: for training and prefill the selection is applied as a mask, so it computes as much as dense
 attention (plus the indexer). A real speed-up needs a kernel that only *loads* the selected keys (DeepSeek's FlashMLA
@@ -120,4 +120,5 @@ What this says, honestly:
 3. Replace the KL target with the attention of a *single* head instead of the sum over heads. How much recall do you lose?
 4. Count FLOPs: at what context length does `H_I · d · L²` (indexer) + `H · d · L · k` (sparse attention) beat
    `H · d · L²` (dense) for DeepSeek-V3.2's sizes (`H_I = 64, d = 128, H = 128, k = 2048`)?
-5. Combine DSA with MLA, as DeepSeek does: the indexer selects which latent vectors `c_kv` the absorbed attention reads.
+5. Combine DSA with MLA, as DeepSeek does: the indexer selects which latent vectors `c_kv` the absorbed attention reads
+   (done in [DSA on MLA](dsa-mla.md)).

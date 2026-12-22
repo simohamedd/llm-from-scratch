@@ -3,6 +3,33 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-22 — DSA on top of MLA (DeepSeek-V3.2's pairing): the indexer picks which cached latents the absorbed attention reads
+- `llm/mla.py`: `MLAttention` gets a lightning indexer when `dsa_topk > 0` (`_select`: top-k mask in training / prefill;
+  when decoding one token the k selected latents `c_kv` and rotary keys are gathered from the cache, so the absorbed
+  attention — unmerged or merged weights — reads k latents instead of S), `latent_logits` (main logits in latent space,
+  q_lat·c + q_rope·k_rope, soft-capped) for the indexer's KL target, `dense_logits` for probes
+- `llm/sparse_attention.py`: `partial_rope` (index heads rotate only the `mla_rope_dim` dims the MLA RoPE tables cover,
+  like V3.2's indexer; full RoPE for GQA as before), `indexer_kl_from_logits` (`indexer_kl` now calls it, same
+  numbers), `softmax_attention_blocks`; `selection_recall` / `indexer_masks` / `attention_probs` / `stored_pair_probe`
+  cover MLA layers. `llm/model.py`: DSA no longer refused with MLA (needs `head_dim >= mla_rope_dim`); still refused
+  with sliding windows / grad checkpointing. Defaults unchanged
+- Scripts: `scripts/sparse_attention_experiment.py --mla D`, `scripts/recall_experiment.py` variants `mla<D>` /
+  `mla<D>-<variant>`, new `scripts/dsa_mla_decode_benchmark.py`
+- `tests/test_47_dsa_mla.py` (12 tests: indexer on every MLA layer with the same trunk + refusal + partial RoPE,
+  k ≥ S and dense warm-up = plain MLA, layer output = latent attention over the selected latents written by hand,
+  decoding reads exactly k latents and matches the full forward for plain / soft-capped / query-compressed MLA with
+  merged and unmerged weights + cache cut / rollback, padded batch = single rows, latent logits = naive q·k and the KL =
+  `indexer_kl`, only the indexer learns from the KL + exploration anneal + probes); `test_43` no longer expects MLA to
+  be refused; full suite: 395 passed, 10 skipped (`tokenizers` / `transformers` not installed in this run)
+- Measured (Tiny Shakespeare, nano on MLA d_c 64 / d_r 16, 400 steps, seed 0): dense MLA 2.8802; DSA k=32 + 100
+  warm-up 2.8818 (+0.002), k=16 + warm-up 2.8753, k=16 sparse from step 0 2.8753 (−0.005) — a tie, as on GQA; indexer
+  keeps .844 / .742 / .764 of the dense attention mass vs .767 / .643 / .692 for the k most recent latents. MQAR
+  (length 128, seed 0, 2,000 steps): plain MLA d_c 32 .209 and d_c 64 .224, MLA + DSA k=16 with explore 16 → 0 .211 —
+  the MLA trunk never formed the induction head (probe: dense mass on the answer ≤ .12), so DSA had nothing to find;
+  new backlog item. Decoding (random weights, 1 thread, k=64): 1.9–2.4× fewer cached numbers read per token at
+  S = 512–4,096 but 2.01 → 3.92 / 3.38 → 7.69 / 4.23 → 7.82 ms per token, i.e. ~2× slower in plain PyTorch at this
+  size (top-k sort + indexer outweigh the tiny latent attention). Doc: `docs/advanced/dsa-mla.md`
+
 ## 2026-12-21 — DSA exploration schedule: 4 random keys on average are enough if they come early; the all-keys KL fails in the trunk
 - `llm/sparse_attention.py`: `explore_at(step, start, N)` (linear decay of the exploration keys to 0 over N steps),
   `set_explore`, `indexer_masks` (the eval top-k of every DSA layer); `selection_recall` now shares the

@@ -9,6 +9,10 @@ Variants (name = "dense", or "k<K>" / "k<K>-warm<N>"):
   k32-warm100    dsa_topk=32, first 100 steps dense while the indexer learns, then sparse (DeepSeek's recipe)
   window32       control: a sliding window of the 32 most recent keys (same number of keys, no indexer)
 
+--mla D_C runs every variant on Multi-head Latent Attention with a D_C-dim cached latent
+(DeepSeek-V3.2's pairing: the indexer picks which cached latents the absorbed attention reads;
+docs/advanced/dsa-mla.md). --mla-rope-dim sets the decoupled RoPE dims (default 16).
+
 For each variant and seed it trains a fresh model with identical initial trunk weights and data order,
 then reports: validation loss (fixed random windows) with the selection on, the same model's loss
 with the selection switched off (dense), and for the sparse models how much of the dense attention
@@ -63,6 +67,8 @@ def main():
     ap.add_argument("--seeds", type=int, nargs="+", default=[0])
     ap.add_argument("--variants", nargs="+", default=["dense", "k32", "k32-warm100", "k16-warm100"])
     ap.add_argument("--index-heads", type=int, default=4)
+    ap.add_argument("--mla", type=int, default=0, help="MLA latent size d_c for every variant (0 = GQA attention)")
+    ap.add_argument("--mla-rope-dim", type=int, default=16)
     ap.add_argument("--json", default=None, help="also write the results here")
     a = ap.parse_args()
 
@@ -80,7 +86,8 @@ def main():
         for kind in a.variants:
             k, warm, window = parse(kind)
             cfg = type(cfg0)(**{**cfg0.to_dict(), "vocab_size": tok.vocab_size, "dsa_topk": k,
-                                "dsa_index_heads": a.index_heads, "sliding_window": window})
+                                "dsa_index_heads": a.index_heads, "sliding_window": window,
+                                "mla_kv_rank": a.mla, "mla_rope_dim": a.mla_rope_dim})
             torch.manual_seed(seed)
             model = GPT(cfg)
             tc = TrainConfig(max_steps=a.steps, batch_size=a.batch_size, lr=a.lr, seed=seed, eval_every=10**9,

@@ -38,7 +38,7 @@ def test_default_unchanged_same_trunk_and_refusals():
     # indexers are built after the trunk: the trunk starts from exactly the dense model's weights
     sd, sd0 = m.state_dict(), base.state_dict()
     assert all(torch.equal(sd[k], sd0[k]) for k in sd0)
-    for bad in (dict(sliding_window=8), dict(mla_kv_rank=16, mla_rope_dim=4), dict(grad_checkpoint=True)):
+    for bad in (dict(sliding_window=8), dict(grad_checkpoint=True)):   # MLA is allowed: test_47
         with pytest.raises(NotImplementedError):
             dsa_model(dsa_topk=4, **bad)
     with pytest.raises(NotImplementedError):

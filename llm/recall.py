@@ -203,8 +203,7 @@ def stored_pair_probe(model, seq_len: int, n_pairs: int, n_batches: int = 2, bat
     learned to look for it" (low dense_mass: nothing for the indexer to imitate).
     """
     from .gated_attention import attention_probs
-    from .model import Attention
-    from .sparse_attention import indexer_masks, selection_recall
+    from .sparse_attention import indexer_masks, selection_recall, softmax_attention_blocks
     was_training = model.training
     model.eval()
     ensure_length(model, seq_len)
@@ -217,7 +216,7 @@ def stored_pair_probe(model, seq_len: int, n_pairs: int, n_batches: int = 2, bat
         q = (y != -100).to(device)
         x = x.to(device)
         sels = indexer_masks(model, x)
-        attn = [b for b in model.blocks if isinstance(b.attn, Attention)]
+        attn = softmax_attention_blocks(model)
         probs = [p for b, p in zip(attn, attention_probs(model, x)) if b.attn.indexer is not None]
         kept = selection_recall(model, x)["indexer"]
         hit = [((s & ans).any(-1)[q].float().mean().item()) for s in sels]

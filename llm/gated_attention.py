@@ -36,6 +36,7 @@ import math
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 GATE_KINDS = ("", "headwise", "elementwise")
 
@@ -77,12 +78,14 @@ def attention_probs(model, idx: torch.Tensor) -> list[torch.Tensor]:
     Attention.forward does (QK-norm, RoPE, GQA, soft-cap, learned sinks); full causal attention only.
     With attn_sinks the rows sum to less than 1 (the rest went to the sink).
     """
-    from .model import Attention, apply_rope   # imported here: model.py imports this module
+    from .model import apply_rope   # imported here: model.py imports this module
+    from .mla import MLAttention
+    from .sparse_attention import softmax_attention_blocks
     from .stability import softcap
     from .attention_sinks import softmax_with_sink
     inputs: list[torch.Tensor] = []
-    hooks = [b.attn.register_forward_hook(lambda m, a, out: inputs.append(a[0]))
-             for b in model.blocks if isinstance(b.attn, Attention)]
+    blocks = softmax_attention_blocks(model)     # Attention and MLAttention layers (not DeltaNet)
+    hooks = [b.attn.register_forward_hook(lambda m, a, out: inputs.append(a[0])) for b in blocks]
     try:
         was_training = model.training
         model.eval()
@@ -95,9 +98,12 @@ def attention_probs(model, idx: torch.Tensor) -> list[torch.Tensor]:
     cos, sin = model.rope_cos[:T], model.rope_sin[:T]
     causal = torch.ones(T, T, dtype=torch.bool, device=idx.device).tril()
     probs = []
-    for block, x in zip(model.blocks, inputs):
+    for block, x in zip(blocks, inputs):
         a = block.attn
         B = x.shape[0]
+        if isinstance(a, MLAttention):            # latent-space logits, same numbers as the naive q·k
+            probs.append(F.softmax(a.dense_logits(x, cos, sin).float().masked_fill(~causal, float("-inf")), -1))
+            continue
         q = a.wq(x).view(B, T, a.n_heads, a.hd).transpose(1, 2)
         k = a.wk(x).view(B, T, a.n_kv, a.hd).transpose(1, 2)
         if a.q_norm is not None:

@@ -23,6 +23,8 @@ Variant names besides the fixed ones below: "window<W>" (sliding window of W key
 "dsa<K>-warm<N>" (the same after N dense warm-up steps), with optional "-explore<n>" (n random extra keys per
 query while training), "-anneal<N>" (those n keys decay linearly to 0 over the first N steps,
 docs/advanced/dsa-explore-schedule.md) and "-klall" (indexer distilled on all keys) suffixes (docs/advanced/dsa-explore.md).
+An "mla<D>-" prefix runs a variant on Multi-head Latent Attention with a D-dim latent ("mla32",
+"mla32-dsa16-explore16-anneal1000"; docs/advanced/dsa-mla.md).
 With --probe, DSA variants also report per layer whether the indexer picks the answer of each query
 (llm/recall.py stored_pair_probe).
 
@@ -60,7 +62,12 @@ def parse_variant(kind: str) -> dict:
     'dsa16-explore4' -> + 4 random extra keys per query in training; 'dsa16-klall' -> indexer KL on all keys
     'dsa16-explore32-anneal500' -> the 32 exploration keys decay to 0 over the first 500 steps
     (suffixes combine in that order: 'dsa16-warm100-explore4-anneal500-klall').
+    'mla32' -> Multi-head Latent Attention with a 32-dim cached latent (16 RoPE dims); 'mla32-<variant>' puts any
+    attention variant on MLA, e.g. 'mla32-dsa16-explore16-anneal1000' (DSA on MLA, docs/advanced/dsa-mla.md).
     """
+    m = re.fullmatch(r"mla(\d+)(?:-(.+))?", kind)
+    if m:
+        return {**parse_variant(m.group(2) or "attention"), "mla_kv_rank": int(m.group(1)), "mla_rope_dim": 16}
     if kind in RATIOS:
         return {"deltanet_ratio": RATIOS[kind], "deltanet_gate": GATES.get(kind, "head"), "_warm": 0}
     if kind.startswith("window") and kind[6:].isdigit():

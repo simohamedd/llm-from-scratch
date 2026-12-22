@@ -258,15 +258,17 @@ class GPT(nn.Module):
         # the trunk starts from the same weights as the dense model
         self.last_index_loss: torch.Tensor | None = None
         if cfg.dsa_topk > 0:
-            if cfg.sliding_window > 0 or cfg.mla_kv_rank > 0 or cfg.grad_checkpoint:
-                raise NotImplementedError("dsa_topk is not implemented with sliding_window, MLA or grad_checkpoint")
+            if cfg.sliding_window > 0 or cfg.grad_checkpoint:
+                raise NotImplementedError("dsa_topk is not implemented with sliding_window or grad_checkpoint")
+            if cfg.mla_kv_rank > 0 and cfg.head_dim < cfg.mla_rope_dim:
+                raise ValueError("DSA on MLA needs head_dim >= mla_rope_dim (the indexer rotates mla_rope_dim dims)")
             if cfg.dsa_kl_target not in ("selected", "all") or cfg.dsa_explore < 0:
                 raise ValueError(f"dsa_kl_target must be 'selected' or 'all' (got {cfg.dsa_kl_target!r}), "
                                  f"dsa_explore >= 0 (got {cfg.dsa_explore})")
-            for b in self.blocks:
-                if isinstance(b.attn, Attention):
-                    b.attn.indexer = make_indexer(cfg, b.attn.layer_idx)
-                    b.attn.indexer.apply(self._init_weights)
+            from .sparse_attention import softmax_attention_blocks   # Attention and MLAttention layers
+            for b in softmax_attention_blocks(self):
+                b.attn.indexer = make_indexer(cfg, b.attn.layer_idx)
+                b.attn.indexer.apply(self._init_weights)
 
     @staticmethod
     def _init_weights(m):

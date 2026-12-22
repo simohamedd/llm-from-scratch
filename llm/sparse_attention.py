@@ -53,6 +53,13 @@ TrainConfig(dsa_explore_anneal=N) the number of random keys decays linearly from
 the first N steps (`explore_at`), so later steps read only the top-k. `stored_pair_probe` in
 llm/recall.py checks whether the indexer actually picks the key a recall query needs.
 
+DSA on top of MLA (DeepSeek-V3.2's actual pairing, docs/advanced/dsa-mla.md). V3.2 is V3 with an
+indexer in front of Multi-head Latent Attention: the cache holds one latent c_kv (+ shared rotary key)
+per token, the indexer picks k of them, and the absorbed attention reads only those k latents. With
+ModelConfig(mla_kv_rank > 0, dsa_topk = k) every MLAttention layer gets an indexer too
+(MLAttention._select); the index heads rotate only their first mla_rope_dim dims (partial RoPE, as in
+V3.2's indexer), and the KL target is the latent-space attention logits q_lat·c + q_rope·k_rope.
+
 Opt-in through ModelConfig(dsa_topk=k > 0); default (0) is the plain Chapter 2 model.
 """
 from __future__ import annotations
@@ -85,11 +92,10 @@ class LightningIndexer(nn.Module):
 
     def forward(self, x: torch.Tensor, cos, sin, cache=None) -> torch.Tensor:
         """Index scores I (B, T, S) of the T new queries against all S keys (cache included)."""
-        from .model import apply_rope   # imported here: model.py imports this module
         B, T, _ = x.shape
         q = self.wq(x).view(B, T, self.n_heads, self.dim).transpose(1, 2)       # (B, H_I, T, d)
         k = self.k_norm(self.wk(x)).unsqueeze(1)                                # (B, 1, T, d)
-        q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
+        q, k = partial_rope(q, cos, sin), partial_rope(k, cos, sin)
         if cache is not None:                 # the indexer has its own (tiny) cache: one d-vector/token
             prev = cache.index_k[self.layer_idx]
             k = k if prev is None else torch.cat([prev, k], dim=2)
@@ -97,6 +103,19 @@ class LightningIndexer(nn.Module):
         s = F.relu(q @ k.transpose(-2, -1)) / math.sqrt(self.dim)               # (B, H_I, T, S)
         w = self.w(x) / math.sqrt(self.n_heads)                                 # (B, T, H_I)
         return torch.einsum("bhts,bth->bts", s, w)
+
+
+def partial_rope(x: torch.Tensor, cos, sin) -> torch.Tensor:
+    """RoPE on the first 2·cos.shape[-1] dims of x, the rest unrotated (all of x if the tables cover it).
+
+    Under MLA the RoPE tables only cover mla_rope_dim dims; DeepSeek-V3.2's indexer likewise rotates
+    only part of each index head.
+    """
+    from .model import apply_rope
+    r = 2 * cos.shape[-1]
+    if r >= x.shape[-1]:
+        return apply_rope(x, cos, sin)
+    return torch.cat([apply_rope(x[..., :r], cos, sin), x[..., r:]], dim=-1)
 
 
 def make_indexer(cfg, layer_idx: int) -> LightningIndexer | None:
@@ -149,7 +168,16 @@ def indexer_kl(q: torch.Tensor, k: torch.Tensor, scores: torch.Tensor, sel: torc
     from .stability import softcap
     with torch.no_grad():
         att = softcap((q.float() @ k.float().transpose(-2, -1)) / math.sqrt(q.shape[-1]), cap)
-        p = F.softmax(att.masked_fill(~sel[:, None], float("-inf")), dim=-1).sum(1)   # (B, T, S)
+    return indexer_kl_from_logits(att, scores, sel)
+
+
+def indexer_kl_from_logits(att: torch.Tensor, scores: torch.Tensor, sel: torch.Tensor) -> torch.Tensor:
+    """`indexer_kl` given the main attention's (scaled, soft-capped) logits att: (B, H, T, S).
+
+    MLA computes its logits in latent space (q_lat·c_kv + q_rope·k_rope), so it calls this directly.
+    """
+    with torch.no_grad():
+        p = F.softmax(att.float().masked_fill(~sel[:, None], float("-inf")), dim=-1).sum(1)   # (B, T, S)
         p = p / p.sum(-1, keepdim=True)
     logq = F.log_softmax(scores.float().masked_fill(~sel, float("-inf")), dim=-1)
     kl = torch.where(p > 0, p * (p.clamp_min(1e-30).log() - logq), torch.zeros_like(p))
@@ -194,6 +222,13 @@ def indexers(model) -> list[LightningIndexer]:
     return [b.attn.indexer for b in model.blocks if getattr(b.attn, "indexer", None) is not None]
 
 
+def softmax_attention_blocks(model) -> list:
+    """The blocks whose attention is softmax attention (Attention or MLAttention), not DeltaNet."""
+    from .mla import MLAttention
+    from .model import Attention
+    return [b for b in model.blocks if isinstance(b.attn, (Attention, MLAttention))]
+
+
 def explore_at(step: int, start: int, anneal_steps: int) -> int:
     """Exploration keys at `step`: `start` decayed linearly to 0 over `anneal_steps` (0 = no decay).
 
@@ -232,7 +267,6 @@ def selection_recall(model, idx: torch.Tensor, skip: int | None = None) -> dict[
     (positions >= k, or >= `skip`).
     """
     from .gated_attention import attention_probs
-    from .model import Attention
     probs = attention_probs(model, idx)                                  # dense, (B, H, T, T) per layer
     inputs = _attention_inputs(model, idx)
     B, T = idx.shape
@@ -240,7 +274,7 @@ def selection_recall(model, idx: torch.Tensor, skip: int | None = None) -> dict[
     causal = torch.ones(T, T, dtype=torch.bool, device=idx.device).tril()[None].expand(B, T, T)
     g = torch.Generator().manual_seed(0)
     out = {"indexer": [], "recent": [], "random": []}
-    attn_blocks = [b for b in model.blocks if isinstance(b.attn, Attention)]
+    attn_blocks = softmax_attention_blocks(model)
     for block, x, p in zip(attn_blocks, inputs, probs):
         ix = block.attn.indexer
         if ix is None:
@@ -260,10 +294,9 @@ def selection_recall(model, idx: torch.Tensor, skip: int | None = None) -> dict[
 
 def _attention_inputs(model, idx: torch.Tensor) -> list[torch.Tensor]:
     """The input hidden states of every softmax-attention layer for an eval forward of idx."""
-    from .model import Attention
     inputs = []
     hooks = [b.attn.register_forward_hook(lambda m, a, out: inputs.append(a[0]))
-             for b in model.blocks if isinstance(b.attn, Attention)]
+             for b in softmax_attention_blocks(model)]
     try:
         was = model.training
         model.eval()
@@ -278,10 +311,9 @@ def _attention_inputs(model, idx: torch.Tensor) -> list[torch.Tensor]:
 @torch.no_grad()
 def indexer_masks(model, idx: torch.Tensor) -> list[torch.Tensor]:
     """The top-k keys each indexer picks for idx (eval: no exploration), one (B, T, T) bool per DSA layer."""
-    from .model import Attention
     B, T = idx.shape
     cos, sin = model.rope_cos[:T], model.rope_sin[:T]
     causal = torch.ones(T, T, dtype=torch.bool, device=idx.device).tril()[None].expand(B, T, T)
-    attn_blocks = [b for b in model.blocks if isinstance(b.attn, Attention)]
+    attn_blocks = softmax_attention_blocks(model)
     return [topk_mask(b.attn.indexer(x, cos, sin), causal, b.attn.indexer.topk)
             for b, x in zip(attn_blocks, _attention_inputs(model, idx)) if b.attn.indexer is not None]
