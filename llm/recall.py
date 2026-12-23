@@ -227,3 +227,129 @@ def stored_pair_probe(model, seq_len: int, n_pairs: int, n_batches: int = 2, bat
             sums[name] = [a + v / n_batches for a, v in zip(sums[name], vals)]
     model.train(was_training)
     return sums
+
+
+# ---------------------------------------------------------------------------------------------------
+# Training dynamics: watch the induction head form (docs/advanced/dsa-training-dynamics.md)
+# ---------------------------------------------------------------------------------------------------
+
+@torch.no_grad()
+def answer_mass(model, seq_len: int, n_pairs: int, n_batches: int = 1, batch_size: int = 32, seed: int = 123,
+                **task) -> list[float]:
+    """Dense softmax attention mass on each MQAR query's answer positions, per softmax-attention layer.
+
+    The same number as `stored_pair_probe`'s "dense_mass", but for every Attention / MLAttention layer
+    of any model (dense, sliding window, DSA), so a dense baseline can be watched too. An induction
+    head shows up as one layer whose mass jumps from ~1/(distance) to most of the row.
+    """
+    from .gated_attention import attention_probs
+    was_training = model.training
+    model.eval()
+    ensure_length(model, seq_len)
+    g = torch.Generator().manual_seed(seed)
+    device = next(model.parameters()).device
+    out: list[float] = []
+    for _ in range(n_batches):
+        x, y = mqar_batch(batch_size, seq_len, n_pairs, generator=g, **task)
+        ans, q = answer_positions(x, y).to(device), (y != -100).to(device)
+        vals = [((p.float().mean(1) * ans).sum(-1)[q].mean().item()) for p in attention_probs(model, x.to(device))]
+        out = [a + v / n_batches for a, v in zip(out or [0.0] * len(vals), vals)]
+    model.train(was_training)
+    return out
+
+
+@torch.no_grad()
+def selection_layout(model, seq_len: int, n_pairs: int, n_batches: int = 1, batch_size: int = 32, seed: int = 123,
+                     **task) -> dict[str, list[float]]:
+    """Where each DSA layer's top-k goes for MQAR queries, per layer (mean over scored queries):
+
+      * "pairs_share" — share of the selected keys inside the stored-pairs block (positions < 2·n_pairs)
+      * "local_share" — share of the selected keys among the query's own k most recent positions
+      * "stored_hit"  — share of queries whose selection holds the *stored* value (the copy in the pairs
+                        block, not an earlier query of the same pair — `stored_pair_probe`'s "hit" counts both)
+
+    A query at position t has t+1 causal keys; with k keys picked, a uniform pick puts 2·n_pairs/(t+1)
+    of them in the pairs block. "local_share" near 1 = the indexer is a sliding window.
+    """
+    from .sparse_attention import indexer_masks
+    was_training = model.training
+    model.eval()
+    ensure_length(model, seq_len)
+    g = torch.Generator().manual_seed(seed)
+    device = next(model.parameters()).device
+    sums: dict[str, list[float]] = {"pairs_share": [], "local_share": [], "stored_hit": []}
+    T = seq_len
+    pos = torch.arange(T, device=device)
+    in_pairs = (pos < 2 * n_pairs)[None, None, :]                                       # (1, 1, T)
+    for _ in range(n_batches):
+        x, y = mqar_batch(batch_size, seq_len, n_pairs, generator=g, **task)
+        q = (y != -100).to(device)
+        dist = query_distances(x, y, n_pairs).to(device)                                # t − stored key position
+        stored = torch.zeros(x.shape[0], T, T, dtype=torch.bool, device=device)
+        b, t = q.nonzero(as_tuple=True)
+        stored[b, t, t - dist[b, t] + 1] = True                                         # the stored value position
+        for li, sel in enumerate(indexer_masks(model, x.to(device))):
+            k = sel.sum(-1, keepdim=True).clamp(min=1).float()                          # (B, T, 1) keys picked
+            n_sel = int(sel[0, -1].sum())
+            local = (pos[None, :] > pos[:, None] - n_sel) & (pos[None, :] <= pos[:, None])  # last k positions
+            vals = {"pairs_share": ((sel & in_pairs).sum(-1) / k.squeeze(-1))[q].mean().item(),
+                    "local_share": ((sel & local[None]).sum(-1) / k.squeeze(-1))[q].mean().item(),
+                    "stored_hit": (sel & stored).any(-1)[q].float().mean().item()}
+            for name, v in vals.items():
+                if len(sums[name]) <= li:
+                    sums[name].append(0.0)
+                sums[name][li] += v / n_batches
+    model.train(was_training)
+    return sums
+
+
+class ProbeLogger:
+    """An `on_step` hook for `llm.trainer.train` that records the MQAR probes every `every` steps.
+
+        logger = ProbeLogger(seq_len=128, n_pairs=8, every=100, n_keys=32, n_values=32, n_noise=8)
+        train(model, MQARDataset(128, 8, ...), tc, on_step=logger)
+        logger.history   # [{"step": 0, "explore": 16, "accuracy": .14, "dense_mass": [...], "hit": [...], ...}, ...]
+
+    Each row has the step, the current number of DSA exploration keys, exact-recall accuracy, the dense
+    attention mass on the answer per attention layer (`answer_mass`) and, for DSA models, the indexer
+    numbers of `stored_pair_probe` ("hit", "kept_mass") and `selection_layout`. The probes run on their
+    own fixed sequences (seed) under `torch.random.fork_rng`, so logging does not change the training
+    run: the same seed gives the same weights with or without the logger (tested).
+    """
+
+    def __init__(self, seq_len: int, n_pairs: int, every: int = 100, n_batches: int = 1, batch_size: int = 32,
+                 seed: int = 123, log=None, **task):
+        self.seq_len, self.n_pairs, self.every = seq_len, n_pairs, every
+        self.kw = dict(n_batches=n_batches, batch_size=batch_size, seed=seed, **task)
+        self.log, self.history = log, []
+
+    def __call__(self, step: int, model) -> None:
+        if step % self.every:
+            return
+        from .sparse_attention import indexers
+        ixs = indexers(model)
+        with torch.random.fork_rng(devices=[]):
+            row = {"step": step, "explore": ixs[0].explore if ixs else 0,
+                   "accuracy": recall_accuracy(model, self.seq_len, self.n_pairs, **self.kw),
+                   "dense_mass": answer_mass(model, self.seq_len, self.n_pairs, **self.kw)}
+            if ixs:
+                probe = stored_pair_probe(model, self.seq_len, self.n_pairs, **self.kw)
+                row.update(hit=probe["hit"], kept_mass=probe["kept_mass"],
+                           **selection_layout(model, self.seq_len, self.n_pairs, **self.kw))
+        self.history.append(row)
+        if self.log is not None:
+            lists = " | ".join(f"{k} " + " ".join(f"{v:.2f}" for v in vals)
+                               for k, vals in row.items() if isinstance(vals, list))
+            self.log(f"step {step:5d} | explore {row['explore']:2d} | acc {row['accuracy']:.3f} | {lists}")
+
+
+def first_step(history: list[dict], key: str, threshold: float, layer: int | None = None) -> int | None:
+    """First logged step whose `key` reaches `threshold` (for a per-layer list: in `layer`, or in any layer
+    if layer is None). None if it never does. E.g. first_step(h, "dense_mass", 0.5) = when an induction
+    head formed; first_step(h, "accuracy", 0.9) = when the task was solved."""
+    for row in history:
+        v = row[key]
+        v = (max(v) if layer is None else v[layer]) if isinstance(v, list) else v
+        if v >= threshold:
+            return row["step"]
+    return None

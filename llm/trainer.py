@@ -100,11 +100,15 @@ def load_checkpoint(path: str | Path, device: str = "cpu") -> GPT:
     return model.to(device)
 
 
-def train(model: GPT, dataset, tc: TrainConfig, device: str | None = None, log=print) -> GPT:
+def train(model: GPT, dataset, tc: TrainConfig, device: str | None = None, log=print, on_step=None) -> GPT:
     """Train `model`. Inside an initialised process group (torchrun), runs data-parallel:
     rank 0's weights are broadcast, each rank samples its own batches (seed + rank), gradients are
     averaged with a bucketed all-reduce before clipping, and only rank 0 logs / saves checkpoints.
-    `tc.batch_size` is then per rank: global batch = batch_size * grad_accum * world_size."""
+    `tc.batch_size` is then per rank: global batch = batch_size * grad_accum * world_size.
+
+    on_step: optional `fn(step, model)` called at every step 0..max_steps before that step's update
+    (after the DSA schedules are set for it), on the main rank only — e.g. `llm.recall.ProbeLogger`
+    to watch what the model learns during training. It must leave the model's weights alone."""
     env = current_env()
     torch.manual_seed(tc.seed + env.rank)        # rank 0 = the single-process seed
     device = device or pick_device()
@@ -134,6 +138,8 @@ def train(model: GPT, dataset, tc: TrainConfig, device: str | None = None, log=p
         if tc.dsa_dense_steps > 0:               # dense warm-up while the indexers learn, then sparse
             from .sparse_attention import set_sparse
             set_sparse(model, step >= tc.dsa_dense_steps)
+        if on_step is not None and env.is_main:
+            on_step(step, model)
         lr = lr_at(step, tc)
         for g in opt.param_groups:
             g["lr"] = lr

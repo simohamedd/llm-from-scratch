@@ -27,6 +27,13 @@ An "mla<D>-" prefix runs a variant on Multi-head Latent Attention with a D-dim l
 "mla32-dsa16-explore16-anneal1000"; docs/advanced/dsa-mla.md).
 With --probe, DSA variants also report per layer whether the indexer picks the answer of each query
 (llm/recall.py stored_pair_probe).
+With --probe-every N, every variant logs the probes during training every N steps (llm/recall.py ProbeLogger:
+accuracy, dense attention mass on the answer per layer, and for DSA what the indexer picks), and --json
+also gets the trajectories ("history"; docs/advanced/dsa-training-dynamics.md).
+
+    # 4) when does the induction head form? (docs/advanced/dsa-training-dynamics.md)
+    python scripts/recall_experiment.py mqar --seq-len 128 --probe-every 100 \
+        --variants attention dsa16 dsa16-klall dsa16-explore16-anneal1000 --lengths 1 --more-pairs
 
 lm: trains the nano preset on Tiny Shakespeare at context 128 and reports validation loss on
 windows of every --lengths (plain RoPE, no scaling — see docs/advanced/rope-scaling.md for that).
@@ -44,8 +51,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from llm.config import PRESETS, ModelConfig  # noqa: E402
 from llm.data import TokenDataset  # noqa: E402
 from llm.model import GPT  # noqa: E402
-from llm.recall import (MQARDataset, lm_loss_by_length, recall_accuracy, recall_by_distance,  # noqa: E402
-                        stored_pair_probe)
+from llm.recall import (MQARDataset, ProbeLogger, first_step, lm_loss_by_length, recall_accuracy,  # noqa: E402
+                        recall_by_distance, stored_pair_probe)
 from llm.tokenizer import BPETokenizer  # noqa: E402
 from llm.trainer import TrainConfig, train  # noqa: E402
 
@@ -85,12 +92,12 @@ def parse_variant(kind: str) -> dict:
     raise argparse.ArgumentTypeError(f"unknown variant {kind!r}")
 
 
-def fit(model, ds, a, seed, out, dense_steps=0, anneal=0):
+def fit(model, ds, a, seed, out, dense_steps=0, anneal=0, on_step=None):
     tc = TrainConfig(max_steps=a.steps, batch_size=a.batch_size, lr=a.lr, seed=seed, eval_every=10**9, eval_iters=1,
                      warmup_steps=min(100, a.steps // 10), weight_decay=a.weight_decay, out_dir=out,
                      dsa_dense_steps=dense_steps, dsa_explore_anneal=anneal)
     t0 = time.time()
-    train(model, ds, tc, device="cpu", log=lambda *_: None)
+    train(model, ds, tc, device="cpu", log=lambda *_: None, on_step=on_step)
     return time.time() - t0
 
 
@@ -106,8 +113,19 @@ def run_mqar(a):
                               n_kv_heads=1, context_length=a.seq_len, **over)
             torch.manual_seed(seed)
             model = GPT(cfg)
-            secs = fit(model, ds, a, seed, "checkpoints/recall_experiment", dense_steps=warm, anneal=anneal)
+            logger = None
+            if a.probe_every:
+                logger = ProbeLogger(a.seq_len, a.pairs, every=a.probe_every, **task,
+                                     log=lambda s, k=kind: print(f"    {k} {s}", flush=True))
+            secs = fit(model, ds, a, seed, "checkpoints/recall_experiment", dense_steps=warm, anneal=anneal,
+                       on_step=logger)
             row = {"variant": kind, "seed": seed, "params": model.num_params(), "secs": secs}
+            if logger is not None:
+                row["history"] = logger.history
+                row["induction_step"] = first_step(logger.history, "dense_mass", 0.5)
+                row["solved_step"] = first_step(logger.history, "accuracy", 0.9)
+                print(f"    {kind}: dense_mass >= .5 in some layer at step {row['induction_step']}, "
+                      f"accuracy >= .9 at step {row['solved_step']}", flush=True)
             for m in a.lengths:
                 row[f"len_x{m}"] = recall_accuracy(model, a.seq_len * m, a.pairs, **task)
             for m in a.more_pairs:
@@ -173,6 +191,7 @@ def main():
     ap.add_argument("--more-pairs", type=int, nargs="*", default=[2, 4], help="also test this many × more pairs (in a this many × longer sequence)")
     ap.add_argument("--distance-edges", type=int, nargs="*", default=[], help="also split recall by query→key distance at these edges")
     ap.add_argument("--probe", action="store_true", help="DSA variants: does the indexer pick each query's answer (per layer)")
+    ap.add_argument("--probe-every", type=int, default=0, help="log the MQAR probes during training every N steps (0 = off)")
     # both: mqar = multiples of --seq-len, lm = absolute lengths
     ap.add_argument("--lengths", type=int, nargs="+", default=None, help="default: 1 2 4 8 (mqar) / 128 256 512 (lm)")
     # lm

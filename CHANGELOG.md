@@ -3,6 +3,31 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-23 — DSA training dynamics: the failing runs pick the answer from step 100, but indexer and attention agree too early
+- `llm/trainer.py`: `train(..., on_step=fn)` — optional hook called as `fn(step, model)` at every step 0..max_steps,
+  before that step's update and after the DSA schedules are set (main rank only). Default `None`, nothing changes
+- `llm/recall.py`: `ProbeLogger` (an `on_step` hook: every N steps records accuracy, the current exploration keys,
+  `dense_mass` per attention layer and, for DSA, `hit` / `kept_mass` / `stored_hit` / `pairs_share` / `local_share`;
+  runs under `torch.random.fork_rng` so the training run is bit-identical with or without it), `answer_mass` (dense
+  mass on the answer for every softmax-attention layer of any model), `selection_layout` (where each indexer's top-k
+  goes: stored value, pairs block, k most recent), `first_step` (first logged step a probe passes a threshold)
+- `scripts/recall_experiment.py`: `--probe-every N` (trajectories printed and written to `--json` as `history`, plus
+  `induction_step` / `solved_step`)
+- `tests/test_48_dsa_training_dynamics.py` (7 tests: hook sees every step before its update, logging leaves the weights
+  bit-identical under exploration, logger rows + exploration schedule + plain-model rows, `answer_mass` = the probe's
+  `dense_mass`, `selection_layout` checked by hand + full selection, `first_step`, script flag); full suite: 402
+  passed, 10 skipped (`tokenizers` / `transformers` not installed in this run)
+- Measured (MQAR length 128, 8 pairs, k=16, 2,000 steps, seed 0, probes every 100 steps): final recall dense .998,
+  DSA .210, DSA + all-keys KL .206, DSA + explore 16 → 0 / 1,000 .998 (same as the earlier runs, so logging did not
+  perturb training). Induction head (layer-1 dense mass ≥ .5) at step 700 for both dense and explore 16 → 0
+  (accuracy ≥ .9 at 900 / 800): exploration does not delay it. In both failing runs layer 1's indexer holds the stored
+  value for 99 % of queries at step 100 and 100 % from step 300, with 58–82 % of its keys in the 16-token pairs block —
+  the answer is in the selection from the start. What differs: their `kept_mass` reaches .90 by step 300 while the
+  attention's mass on the answer sits at .11–.12 (≈ 1/8, as if spread over the 8 pairs — not measured directly), a
+  stable plateau; in the successful run `kept_mass` stays .36–.42 until step 500 and jumps to .95 in the same 100
+  steps as the head forms. New backlog item to test the "agree too early" reading. Doc:
+  `docs/advanced/dsa-training-dynamics.md`
+
 ## 2026-12-22 — DSA on top of MLA (DeepSeek-V3.2's pairing): the indexer picks which cached latents the absorbed attention reads
 - `llm/mla.py`: `MLAttention` gets a lightning indexer when `dsa_topk > 0` (`_select`: top-k mask in training / prefill;
   when decoding one token the k selected latents `c_kv` and rotary keys are gathered from the cache, so the absorbed
