@@ -259,6 +259,39 @@ def answer_mass(model, seq_len: int, n_pairs: int, n_batches: int = 1, batch_siz
 
 
 @torch.no_grad()
+def previous_token_mass(model, seq_len: int, n_pairs: int, n_batches: int = 1, batch_size: int = 32,
+                        seed: int = 123, **task) -> list[float]:
+    """Attention mass a value token puts on the token right before it, per softmax-attention layer, best head.
+
+    An induction head needs two steps: an earlier layer copies "the key before me" into each value
+    position (a previous-token head), then a later layer matches the query key against that copy and
+    reads the value. This probe watches the first step: for every Attention / MLAttention layer it
+    averages, over all value tokens t of fixed MQAR sequences (stored pairs and queried pairs), the
+    weight each head puts on t-1, and keeps the largest head. A uniform head gives ~1/(t+1); a
+    previous-token head gives ~1. Used in docs/advanced/mla-recall.md.
+    """
+    from .gated_attention import attention_probs
+    was_training = model.training
+    model.eval()
+    ensure_length(model, seq_len)
+    g = torch.Generator().manual_seed(seed)
+    device = next(model.parameters()).device
+    val0 = task.get("n_noise", 16) + task.get("n_keys", 64)        # values are the top of the vocabulary
+    out: list[float] = []
+    for _ in range(n_batches):
+        x, _ = mqar_batch(batch_size, seq_len, n_pairs, generator=g, **task)
+        is_val = (x[:, 1:] >= val0).to(device)                       # (B, T-1): position t = 1..T-1 is a value
+        vals = []
+        for p in attention_probs(model, x.to(device)):              # (B, H, T, T)
+            prev = p.float().diagonal(offset=-1, dim1=-2, dim2=-1)    # (B, H, T-1): weight of row t on t-1
+            per_head = (prev * is_val[:, None]).sum(dim=(0, 2)) / is_val.sum()
+            vals.append(per_head.max().item())
+        out = [a + v / n_batches for a, v in zip(out or [0.0] * len(vals), vals)]
+    model.train(was_training)
+    return out
+
+
+@torch.no_grad()
 def selection_layout(model, seq_len: int, n_pairs: int, n_batches: int = 1, batch_size: int = 32, seed: int = 123,
                      **task) -> dict[str, list[float]]:
     """Where each DSA layer's top-k goes for MQAR queries, per layer (mean over scored queries):
@@ -312,14 +345,16 @@ class ProbeLogger:
 
     Each row has the step, the current number of DSA exploration keys, exact-recall accuracy, the dense
     attention mass on the answer per attention layer (`answer_mass`) and, for DSA models, the indexer
-    numbers of `stored_pair_probe` ("hit", "kept_mass") and `selection_layout`. The probes run on their
+    numbers of `stored_pair_probe` ("hit", "kept_mass") and `selection_layout`; with prev_token=True also
+    the best head's mass on the previous token per layer (`previous_token_mass`, "prev_mass"). The probes run on their
     own fixed sequences (seed) under `torch.random.fork_rng`, so logging does not change the training
     run: the same seed gives the same weights with or without the logger (tested).
     """
 
     def __init__(self, seq_len: int, n_pairs: int, every: int = 100, n_batches: int = 1, batch_size: int = 32,
-                 seed: int = 123, log=None, **task):
+                 seed: int = 123, log=None, prev_token: bool = False, **task):
         self.seq_len, self.n_pairs, self.every = seq_len, n_pairs, every
+        self.prev_token = prev_token      # also log previous_token_mass as "prev_mass"
         self.kw = dict(n_batches=n_batches, batch_size=batch_size, seed=seed, **task)
         self.log, self.history = log, []
 
@@ -332,6 +367,8 @@ class ProbeLogger:
             row = {"step": step, "explore": ixs[0].explore if ixs else 0,
                    "accuracy": recall_accuracy(model, self.seq_len, self.n_pairs, **self.kw),
                    "dense_mass": answer_mass(model, self.seq_len, self.n_pairs, **self.kw)}
+            if self.prev_token:
+                row["prev_mass"] = previous_token_mass(model, self.seq_len, self.n_pairs, **self.kw)
             if ixs:
                 probe = stored_pair_probe(model, self.seq_len, self.n_pairs, **self.kw)
                 row.update(hit=probe["hit"], kept_mass=probe["kept_mass"],

@@ -29,7 +29,8 @@ With --probe, DSA variants also report per layer whether the indexer picks the a
 (llm/recall.py stored_pair_probe).
 With --probe-every N, every variant logs the probes during training every N steps (llm/recall.py ProbeLogger:
 accuracy, dense attention mass on the answer per layer, and for DSA what the indexer picks), and --json
-also gets the trajectories ("history"; docs/advanced/dsa-training-dynamics.md).
+also gets the trajectories ("history"; docs/advanced/dsa-training-dynamics.md). Add --prev-token to also log the
+best head's mass on the previous token per layer (the first half of an induction head; docs/advanced/mla-recall.md).
 
     # 4) when does the induction head form? (docs/advanced/dsa-training-dynamics.md)
     python scripts/recall_experiment.py mqar --seq-len 128 --probe-every 100 \
@@ -69,12 +70,14 @@ def parse_variant(kind: str) -> dict:
     'dsa16-explore4' -> + 4 random extra keys per query in training; 'dsa16-klall' -> indexer KL on all keys
     'dsa16-explore32-anneal500' -> the 32 exploration keys decay to 0 over the first 500 steps
     (suffixes combine in that order: 'dsa16-warm100-explore4-anneal500-klall').
-    'mla32' -> Multi-head Latent Attention with a 32-dim cached latent (16 RoPE dims); 'mla32-<variant>' puts any
+    'mla32' -> Multi-head Latent Attention with a 32-dim cached latent (16 RoPE dims; 'mla32r32' -> 32 RoPE dims,
+    docs/advanced/mla-recall.md); 'mla32-<variant>' puts any
     attention variant on MLA, e.g. 'mla32-dsa16-explore16-anneal1000' (DSA on MLA, docs/advanced/dsa-mla.md).
     """
-    m = re.fullmatch(r"mla(\d+)(?:-(.+))?", kind)
+    m = re.fullmatch(r"mla(\d+)(?:r(\d+))?(?:-(.+))?", kind)
     if m:
-        return {**parse_variant(m.group(2) or "attention"), "mla_kv_rank": int(m.group(1)), "mla_rope_dim": 16}
+        return {**parse_variant(m.group(3) or "attention"), "mla_kv_rank": int(m.group(1)),
+                "mla_rope_dim": int(m.group(2) or 16)}
     if kind in RATIOS:
         return {"deltanet_ratio": RATIOS[kind], "deltanet_gate": GATES.get(kind, "head"), "_warm": 0}
     if kind.startswith("window") and kind[6:].isdigit():
@@ -115,7 +118,7 @@ def run_mqar(a):
             model = GPT(cfg)
             logger = None
             if a.probe_every:
-                logger = ProbeLogger(a.seq_len, a.pairs, every=a.probe_every, **task,
+                logger = ProbeLogger(a.seq_len, a.pairs, every=a.probe_every, prev_token=a.prev_token, **task,
                                      log=lambda s, k=kind: print(f"    {k} {s}", flush=True))
             secs = fit(model, ds, a, seed, "checkpoints/recall_experiment", dense_steps=warm, anneal=anneal,
                        on_step=logger)
@@ -124,6 +127,8 @@ def run_mqar(a):
                 row["history"] = logger.history
                 row["induction_step"] = first_step(logger.history, "dense_mass", 0.5)
                 row["solved_step"] = first_step(logger.history, "accuracy", 0.9)
+                if a.prev_token:
+                    row["prev_token_step"] = first_step(logger.history, "prev_mass", 0.5)
                 print(f"    {kind}: dense_mass >= .5 in some layer at step {row['induction_step']}, "
                       f"accuracy >= .9 at step {row['solved_step']}", flush=True)
             for m in a.lengths:
@@ -192,6 +197,7 @@ def main():
     ap.add_argument("--distance-edges", type=int, nargs="*", default=[], help="also split recall by query→key distance at these edges")
     ap.add_argument("--probe", action="store_true", help="DSA variants: does the indexer pick each query's answer (per layer)")
     ap.add_argument("--probe-every", type=int, default=0, help="log the MQAR probes during training every N steps (0 = off)")
+    ap.add_argument("--prev-token", action="store_true", help="with --probe-every: also log the previous-token mass per layer")
     # both: mqar = multiples of --seq-len, lm = absolute lengths
     ap.add_argument("--lengths", type=int, nargs="+", default=None, help="default: 1 2 4 8 (mqar) / 128 256 512 (lm)")
     # lm

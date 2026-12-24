@@ -3,6 +3,28 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-24 — Why plain MLA does not learn MQAR, part 1: no previous-token head, and the latent is in the way
+- `llm/recall.py`: `previous_token_mass` (per softmax-attention layer, the best head's mean weight on t − 1 over the
+  MQAR value tokens — the first half of an induction head; ≈ .09 for uniform attention at length 128, ≈ 1 for a
+  previous-token head), `ProbeLogger(prev_token=True)` logs it as `"prev_mass"` (off by default: rows unchanged)
+- `scripts/recall_experiment.py`: variants `mla<D>r<R>` (RoPE width; `mla<D>` keeps 16), flag `--prev-token`
+  (+ `prev_token_step` in `--json`)
+- `scripts/mla_recall_ablation.py` (new diagnostic): patches `MLAttention` in its own process — `nonorm`, `ropeall`,
+  `nonope` (no content logits), `vx` (values from x), `scale` (1/sqrt(d_r)), combined with `+` — and runs
+  `recall_experiment.py`. Nothing in `llm/` changes behaviour
+- `tests/test_49_mla_recall.py` (8 tests: probe = hand computation on GQA and MLA, uniform attention gives the
+  harmonic baseline, a pure previous-token pattern gives 1, logger rows + bit-identical weights with the probe,
+  variant names, ablation names, `nonope` / `vx` / both make the output ignore the latent's key / value rows and the
+  patch is undone, `scale` = hand-written attention); full suite: 410 passed, 10 skipped (`tokenizers` / `transformers` not installed in this run)
+- Measured (MQAR length 128, 8 pairs, 4 layers d_model 64, 2 heads of 32, seed 0, 2,000 steps; guessing ≈ .13–.2):
+  GQA attention 1.000, its layer-0 previous-token head ≥ .5 from step 750 (.58 at the end), the same step the
+  layer-1 matching head forms. MLA: d_c 32 / d_r 16 .209, d_r 32 .196, d_c 128 .200, lr 3e-3 .217, 4,000 steps .215
+  — no MLA layer ever puts more than .20 on the previous token. Ablations: `nonorm` .112, `ropeall` .196, `scale` .217,
+  `nonope` .188, `vx` .229, `nonope+vx` on d_r 16 .208, `nonope+vx` on d_r 32 **.998** (GQA-like trajectory, solved at
+  step 1,000), `nonope+vx+scale` .999. MLA learns the lookup only with the latent out of both K and V and a rotary key
+  as wide as a GQA head; the mechanism (sharing, factorised init, lr) is the next backlog item, and DSA on MLA waits
+  for it. Doc: `docs/advanced/mla-recall.md`
+
 ## 2026-12-23 — DSA training dynamics: the failing runs pick the answer from step 100, but indexer and attention agree too early
 - `llm/trainer.py`: `train(..., on_step=fn)` — optional hook called as `fn(step, model)` at every step 0..max_steps,
   before that step's update and after the DSA schedules are set (main rank only). Default `None`, nothing changes
