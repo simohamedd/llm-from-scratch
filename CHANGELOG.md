@@ -3,6 +3,27 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-25 — Why plain MLA does not learn MQAR, part 2a: separate K / V latents, a bigger up-projection init, and GQA's 1.000 was one lucky seed
+- `llm/mla.py`: `ModelConfig(mla_split_kv=True)` — one RMSNorm'd latent each for keys and values (`[c_k ; c_v]`,
+  cache 2·d_c + d_r), built as one 2·d_c latent whose up-projection has its cross blocks masked to zero
+  (`MLAttention._ukv_weight`, `MLAttention.latent`), so the cache, absorption, `merge_mla_weights()` and DSA's gathered
+  decoding work unchanged; `ModelConfig(mla_up_std=s)` redraws `W_uk` / `W_uv` from N(0, s²) after the usual init
+  (0 = off). Both off by default: existing models, checkpoints and tests unchanged
+- `scripts/recall_experiment.py`: MLA modifiers `-split` / `-upinit` (s = 1/sqrt(d_c)), e.g. `mla32r32-split-upinit`;
+  `scripts/train.py --mla-split-kv --mla-up-std`; `scripts/mla_recall_ablation.py` goes through `_ukv_weight`
+- `tests/test_50_mla_split_kv.py` (8 tests: defaults unchanged, split shapes / cache width / mask, scores ignore the
+  value latent and the cross blocks get no gradient, split layer = hand-written two-latent attention, naive = absorbed
+  = merged and cached decoding = full forward incl. query compression and DSA, `mla_up_std` redraws only `w_ukv` and is
+  a no-op without MLA, a split model trains, variant modifiers); full suite: 418 passed, 10 skipped (`tokenizers` /
+  `transformers` not installed in this run)
+- Measured (MQAR length 128, 8 pairs, 4 layers d_model 64, 2,000 steps; guessing ≈ .13–.2): seed 0 `mla32r32-split`
+  .200, `mla32r32-upinit` .199, `mla32r32-split-upinit` .210, `mla32-split-upinit` .213 — max previous-token mass
+  ≤ .23, no induction head. Seed control: GQA attention learns on seeds 0 and 3 only (1.000, .991; .208 / .213 / .197
+  on seeds 1, 2, 4) — 2 / 5 — vs `mla32r32` 0 / 5 (.196–.221), not a significant gap (Fisher p ≈ .44). Consistent
+  across seeds: every GQA run builds at least a partial previous-token head (.32–.64), no MLA run above .19.
+  Tiny Shakespeare nano, 300 steps, seed 0: GQA 3.024, `mla32` 3.117, `mla32-split` 3.059. Backlog: part 2b first
+  finds an MQAR setting where GQA learns on every seed. Doc: `docs/advanced/mla-split-kv.md`
+
 ## 2026-12-24 — Why plain MLA does not learn MQAR, part 1: no previous-token head, and the latent is in the way
 - `llm/recall.py`: `previous_token_mass` (per softmax-attention layer, the best head's mean weight on t − 1 over the
   MQAR value tokens — the first half of an induction head; ≈ .09 for uniform attention at length 128, ≈ 1 for a

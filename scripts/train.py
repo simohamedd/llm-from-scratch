@@ -48,6 +48,8 @@ def main():
     ap.add_argument("--mla-kv-rank", type=int, default=0, help="Multi-head Latent Attention latent size, e.g. 32 (DeepSeek)")
     ap.add_argument("--mla-rope-dim", type=int, default=16, help="decoupled RoPE dims under MLA")
     ap.add_argument("--mla-q-rank", type=int, default=0, help="low-rank query compression under MLA, e.g. 64 (0 = off)")
+    ap.add_argument("--mla-split-kv", action="store_true", help="MLA: separate latents for keys and values (2x cache)")
+    ap.add_argument("--mla-up-std", type=float, default=0.0, help="MLA: init std of W_uk / W_uv (0 = 0.02)")
     ap.add_argument("--rope-scaling", default="", choices=["", "linear", "ntk", "yarn"],
                     help="RoPE scaling for longer context (see docs/advanced/rope-scaling.md)")
     ap.add_argument("--rope-factor", type=float, default=1.0, help="context extension factor, e.g. 4")
@@ -90,6 +92,7 @@ def main():
     cfg.qk_norm, cfg.attn_softcap, cfg.final_softcap = a.qk_norm, a.attn_softcap, a.final_softcap
     cfg.sliding_window, cfg.global_every = a.sliding_window, a.global_every
     cfg.mla_kv_rank, cfg.mla_rope_dim, cfg.mla_q_rank = a.mla_kv_rank, a.mla_rope_dim, a.mla_q_rank
+    cfg.mla_split_kv, cfg.mla_up_std = a.mla_split_kv, a.mla_up_std
     cfg.rope_scaling, cfg.rope_factor, cfg.rope_original_context = a.rope_scaling, a.rope_factor, a.rope_original_context
     cfg.grad_checkpoint, cfg.checkpoint_every = a.grad_checkpoint, a.checkpoint_every
     cfg.mtp_depth, cfg.mtp_weight = a.mtp_depth, a.mtp_weight

@@ -137,3 +137,5 @@ K and V competing for one latent. DSA on MLA can only be judged on MQAR once tha
    not both at .3.
 5. Measure the same probe on Tiny Shakespeare (`scripts/recall_experiment.py lm` with a hook): do the LM-trained GQA
    and MLA nano models (2.88 validation loss each in [dsa-mla.md](dsa-mla.md)) both have previous-token heads?
+
+**Next:** [part 2a](mla-split-kv.md) tests separate K / V latents and the up-projection init, and adds the missing seed control (GQA learns this setting on only 2 of 5 seeds).

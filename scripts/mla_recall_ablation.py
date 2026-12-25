@@ -67,7 +67,7 @@ def patch(parts: set[str]):
     def _naive(self, q_nope, q_rope, c_kv, k_rope, cache, pad_mask=None):
         assert cache is None and pad_mask is None, "the ablations patch training only"
         B, _, T, _ = q_nope.shape
-        kv = self.w_ukv(c_kv.squeeze(1)).view(B, T, self.H, 2 * self.hd).transpose(1, 2)
+        kv = F.linear(c_kv.squeeze(1), self._ukv_weight()).view(B, T, self.H, 2 * self.hd).transpose(1, 2)
         k_nope, v = kv.split([self.hd, self.hd], dim=-1)
         if "vx" in parts:
             v = self.wv_x(self._abl_x).view(B, T, self.H, self.hd).transpose(1, 2)

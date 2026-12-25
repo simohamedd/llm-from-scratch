@@ -243,6 +243,10 @@ class GPT(nn.Module):
         for name, p in self.named_parameters():
             if name.endswith(("wo.weight", "w_down.weight")):
                 nn.init.normal_(p, mean=0.0, std=0.02 / math.sqrt(2 * cfg.n_layers))
+        if cfg.mla_kv_rank > 0 and cfg.mla_up_std > 0:   # MLA: a different scale for W_uk / W_uv (llm/mla.py)
+            for name, p in self.named_parameters():
+                if name.endswith("attn.w_ukv.weight"):
+                    nn.init.normal_(p, mean=0.0, std=cfg.mla_up_std)
         # multi-token prediction heads, built *after* the trunk is initialised so the trunk's
         # initial weights are identical with and without MTP (a fair comparison)
         self.mtp = None

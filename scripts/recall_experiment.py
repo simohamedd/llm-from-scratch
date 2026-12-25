@@ -24,7 +24,8 @@ Variant names besides the fixed ones below: "window<W>" (sliding window of W key
 query while training), "-anneal<N>" (those n keys decay linearly to 0 over the first N steps,
 docs/advanced/dsa-explore-schedule.md) and "-klall" (indexer distilled on all keys) suffixes (docs/advanced/dsa-explore.md).
 An "mla<D>-" prefix runs a variant on Multi-head Latent Attention with a D-dim latent ("mla32",
-"mla32-dsa16-explore16-anneal1000"; docs/advanced/dsa-mla.md).
+"mla32-dsa16-explore16-anneal1000"; docs/advanced/dsa-mla.md), with optional "-split" / "-upinit" MLA
+modifiers right after the latent size ("mla32r32-split-upinit"; docs/advanced/mla-split-kv.md).
 With --probe, DSA variants also report per layer whether the indexer picks the answer of each query
 (llm/recall.py stored_pair_probe).
 With --probe-every N, every variant logs the probes during training every N steps (llm/recall.py ProbeLogger:
@@ -71,13 +72,22 @@ def parse_variant(kind: str) -> dict:
     'dsa16-explore32-anneal500' -> the 32 exploration keys decay to 0 over the first 500 steps
     (suffixes combine in that order: 'dsa16-warm100-explore4-anneal500-klall').
     'mla32' -> Multi-head Latent Attention with a 32-dim cached latent (16 RoPE dims; 'mla32r32' -> 32 RoPE dims,
-    docs/advanced/mla-recall.md); 'mla32-<variant>' puts any
+    docs/advanced/mla-recall.md); modifiers '-split' (separate K / V latents) and '-upinit' (W_uk / W_uv
+    initialised with std 1/sqrt(d_c)) come right after, e.g. 'mla32r32-split-upinit' (docs/advanced/mla-split-kv.md);
+    'mla32-<variant>' puts any
     attention variant on MLA, e.g. 'mla32-dsa16-explore16-anneal1000' (DSA on MLA, docs/advanced/dsa-mla.md).
     """
-    m = re.fullmatch(r"mla(\d+)(?:r(\d+))?(?:-(.+))?", kind)
+    m = re.fullmatch(r"mla(\d+)(?:r(\d+))?((?:-(?:split|upinit))*)(?:-(.+))?", kind)
     if m:
-        return {**parse_variant(m.group(3) or "attention"), "mla_kv_rank": int(m.group(1)),
-                "mla_rope_dim": int(m.group(2) or 16)}
+        d_c, mods = int(m.group(1)), m.group(3).split("-")[1:]
+        if len(set(mods)) < len(mods):
+            raise argparse.ArgumentTypeError(f"repeated MLA modifier in {kind!r}")
+        over = {**parse_variant(m.group(4) or "attention"), "mla_kv_rank": d_c, "mla_rope_dim": int(m.group(2) or 16)}
+        if "split" in mods:
+            over["mla_split_kv"] = True
+        if "upinit" in mods:
+            over["mla_up_std"] = d_c ** -0.5
+        return over
     if kind in RATIOS:
         return {"deltanet_ratio": RATIOS[kind], "deltanet_gate": GATES.get(kind, "head"), "_warm": 0}
     if kind.startswith("window") and kind[6:].isdigit():

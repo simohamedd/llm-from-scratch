@@ -55,7 +55,17 @@ lightning indexer scores the cached tokens and `_select` keeps the top-k: in tra
 mask, and when decoding one token by *gathering* the k chosen latents c_kv (and rotary keys) out of
 the cache, so the absorbed attention reads k · (d_c + d_r) numbers per layer instead of S · (d_c + d_r).
 
-Opt-in: ModelConfig(mla_kv_rank=d_c, mla_rope_dim=d_r, mla_q_rank=d_q). mla_kv_rank = 0 (default)
+Separate K / V latents (a diagnostic, docs/advanced/mla-split-kv.md). DeepSeek's keys and values
+read the same latent. With mla_split_kv=True they get one each, normalised separately:
+
+    c = [ RMSNorm(W_dk x) ; RMSNorm(W_dv x) ]      (2 · d_c numbers cached)
+    k_nope_h = W_uk[h] · c[:d_c]                    v_h = W_uv[h] · c[d_c:]
+
+It is built as one 2·d_c latent whose up-projection has the two off-diagonal blocks fixed at zero
+(`_ukv_weight`), so the cache, absorption, merged weights and DSA gathering all work unchanged.
+mla_up_std sets the init std of W_uk / W_uv (0 = the usual 0.02; e.g. 1/sqrt(d_c)).
+
+Opt-in: ModelConfig(mla_kv_rank=d_c, mla_rope_dim=d_r, mla_q_rank=d_q, mla_split_kv, mla_up_std). mla_kv_rank = 0 (default)
 keeps the GQA attention of Chapter 2. Works with the KV cache, sliding windows and attention soft-capping.
 """
 from __future__ import annotations
@@ -76,7 +86,7 @@ from .stability import softcap, softcapped_attention
 def kv_cache_numbers_per_token(cfg: ModelConfig) -> int:
     """How many numbers one token occupies in the KV cache of ONE layer."""
     if cfg.mla_kv_rank > 0:
-        return cfg.mla_kv_rank + cfg.mla_rope_dim
+        return (2 if cfg.mla_split_kv else 1) * cfg.mla_kv_rank + cfg.mla_rope_dim
     return 2 * cfg.n_kv_heads * cfg.head_dim
 
 
@@ -89,7 +99,9 @@ class MLAttention(nn.Module):
         assert not cfg.qk_norm, "qk_norm is not supported together with MLA"
         self.cfg, self.layer_idx = cfg, layer_idx
         self.H, self.hd = cfg.n_heads, cfg.head_dim
-        self.dc, self.dr = cfg.mla_kv_rank, cfg.mla_rope_dim
+        self.split = cfg.mla_split_kv
+        # self.dc = width of the cached latent: d_c, or [c_k ; c_v] = 2 · d_c with separate K / V latents
+        self.dc, self.dr = (2 if self.split else 1) * cfg.mla_kv_rank, cfg.mla_rope_dim
         self.dq = cfg.mla_q_rank
         # queries: content part (head_dim) + rotary part (rope_dim) for every head
         if self.dq > 0:   # low-rank query: x -> c_q (d_q) -> RMSNorm -> per-head queries
@@ -100,9 +112,16 @@ class MLAttention(nn.Module):
             self.wq = nn.Linear(cfg.d_model, self.H * (self.hd + self.dr), bias=False)
         # down-projection: latent c_kv (d_c) and the shared rotary key k_rope (d_r) in one matmul
         self.w_dkv = nn.Linear(cfg.d_model, self.dc + self.dr, bias=False)
-        self.kv_norm = RMSNorm(self.dc)
+        self.kv_norm = RMSNorm(cfg.mla_kv_rank)
+        self.v_norm = RMSNorm(cfg.mla_kv_rank) if self.split else None   # own gain for the value latent
         # up-projection: latent -> per-head [k_nope ; v]
         self.w_ukv = nn.Linear(self.dc, self.H * 2 * self.hd, bias=False)
+        if self.split:   # keys read only c_k (first half), values only c_v (second half)
+            half = cfg.mla_kv_rank
+            mask = torch.zeros(self.H, 2 * self.hd, self.dc)
+            mask[:, :self.hd, :half] = 1
+            mask[:, self.hd:, half:] = 1
+            self.register_buffer("ukv_mask", mask.view(self.H * 2 * self.hd, self.dc), persistent=False)
         self.wo = nn.Linear(self.H * self.hd, cfg.d_model, bias=False)
         self.dropout = cfg.dropout
         self.window = layer_window(cfg.sliding_window, cfg.global_every, layer_idx)
@@ -122,6 +141,21 @@ class MLAttention(nn.Module):
         """x itself, or the normalised low-rank query latent c_q under query compression."""
         return self.q_norm(self.w_dq(x)) if self.dq > 0 else x
 
+    def latent(self, x):
+        """x -> (normalised cached latent (B, 1, T, d_c), un-rotated shared rope key (B, T, d_r))."""
+        c_kv, k_rope = self.w_dkv(x).split([self.dc, self.dr], dim=-1)
+        if self.split:
+            c_k, c_v = c_kv.chunk(2, dim=-1)
+            c_kv = torch.cat([self.kv_norm(c_k), self.v_norm(c_v)], dim=-1)
+        else:
+            c_kv = self.kv_norm(c_kv)
+        return c_kv.unsqueeze(1), k_rope
+
+    def _ukv_weight(self) -> torch.Tensor:
+        """W_ukv (H·2·head_dim, d_c); with separate K / V latents the cross blocks are masked to zero."""
+        w = self.w_ukv.weight
+        return w * self.ukv_mask if self.split else w
+
     @property
     def merged(self) -> bool:
         return self.w_ov is not None
@@ -135,7 +169,7 @@ class MLAttention(nn.Module):
         H, hd, dr, dc = self.H, self.hd, self.dr, self.dc
         wq = self.q_proj.weight.view(H, hd + dr, -1)
         w_qnope, w_qrope = wq[:, :hd], wq[:, hd:]                    # (H, hd, d_in), (H, dr, d_in)
-        w = self.w_ukv.weight.view(H, 2 * hd, dc)
+        w = self._ukv_weight().view(H, 2 * hd, dc)
         w_uk, w_uv = w[:, :hd], w[:, hd:]                            # (H, hd, d_c) each
         wo = self.wo.weight.view(-1, H, hd)                          # (d_model, H, hd)
         self.w_qlat = torch.einsum("hdc,hdi->hci", w_uk, w_qnope).reshape(H * dc, -1)
@@ -155,8 +189,7 @@ class MLAttention(nn.Module):
     def forward(self, x, cos, sin, cache: KVCache | None = None, absorb: bool | None = None):
         B, T, _ = x.shape
         qin = self.query_input(x)
-        c_kv, k_rope = self.w_dkv(x).split([self.dc, self.dr], dim=-1)
-        c_kv = self.kv_norm(c_kv).unsqueeze(1)                       # (B, 1, T, d_c)
+        c_kv, k_rope = self.latent(x)                                # (B, 1, T, d_c), (B, T, d_r)
         k_rope = apply_rope(k_rope.unsqueeze(1), cos, sin)           # (B, 1, T, d_r), shared by heads
         if cache is not None:   # the cache stores the latent and the rotary key, nothing else
             c_kv, k_rope = cache.update(self.layer_idx, c_kv, k_rope)
@@ -188,15 +221,14 @@ class MLAttention(nn.Module):
         B, T = qin.shape[:2]
         q = self.q_proj(qin).view(B, T, self.H, self.hd + self.dr).transpose(1, 2)
         q_nope, q_rope = q.split([self.hd, self.dr], dim=-1)
-        w_uk = self.w_ukv.weight.view(self.H, 2 * self.hd, self.dc)[:, :self.hd]
+        w_uk = self._ukv_weight().view(self.H, 2 * self.hd, self.dc)[:, :self.hd]
         q_lat = torch.einsum("bhtd,hdc->bhtc", q_nope, w_uk)
         s = q_lat @ c_kv.transpose(-2, -1) + apply_rope(q_rope, cos, sin) @ k_rope.transpose(-2, -1)
         return softcap(s * self.scale, self.cfg.attn_softcap)
 
     def dense_logits(self, x, cos, sin) -> torch.Tensor:
         """Unmasked logits (B, H, T, T) of a cache-less forward of x (for probes, gated_attention.attention_probs)."""
-        c_kv, k_rope = self.w_dkv(x).split([self.dc, self.dr], dim=-1)
-        c_kv = self.kv_norm(c_kv).unsqueeze(1)
+        c_kv, k_rope = self.latent(x)
         k_rope = apply_rope(k_rope.unsqueeze(1), cos, sin)
         return self.latent_logits(self.query_input(x), c_kv, k_rope, cos, sin)
 
@@ -235,7 +267,9 @@ class MLAttention(nn.Module):
         """Up-project the latents into full per-head keys/values, then ordinary attention."""
         B, _, T, _ = q_nope.shape
         S = c_kv.shape[2]
-        kv = self.w_ukv(c_kv.squeeze(1)).view(B, S, self.H, 2 * self.hd).transpose(1, 2)
+        c = c_kv.squeeze(1)
+        kv = F.linear(c, self._ukv_weight()) if self.split else self.w_ukv(c)
+        kv = kv.view(B, S, self.H, 2 * self.hd).transpose(1, 2)
         k_nope, v = kv.split([self.hd, self.hd], dim=-1)
         q = torch.cat([q_nope, q_rope], dim=-1)
         k = torch.cat([k_nope, k_rope.expand(-1, self.H, -1, -1)], dim=-1)
@@ -251,7 +285,7 @@ class MLAttention(nn.Module):
 
     def _absorbed(self, q_nope, q_rope, c_kv, k_rope, pad_mask=None):
         """Attention computed directly against the cached latents (no full K/V is ever built)."""
-        w = self.w_ukv.weight.view(self.H, 2 * self.hd, self.dc)
+        w = self._ukv_weight().view(self.H, 2 * self.hd, self.dc)
         w_uk, w_uv = w[:, :self.hd], w[:, self.hd:]                  # (H, head_dim, d_c) each
         q_lat = torch.einsum("bhtd,hdc->bhtc", q_nope, w_uk)        # query moved into latent space
         o_lat = self._latent_attention(q_lat, q_rope, c_kv, k_rope, pad_mask)
