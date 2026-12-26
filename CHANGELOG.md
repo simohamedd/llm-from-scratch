@@ -3,6 +3,27 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-26 — Why plain MLA does not learn MQAR, part 2b-i: GQA learns MQAR reliably at length 64, and length 128 is a coin flip
+- `llm/recall.py`: `wilson_interval(k, n)` (95 % Wilson score interval for a success count, not degenerate at 0 / n
+  or n / n) and `seed_reliability(rows, key="len_x1", threshold=.9)` (per variant: runs, learned, rate, interval,
+  failed seeds, median solved step)
+- `scripts/recall_experiment.py`: prints the reliability summary whenever `mqar` runs more than one seed;
+  `--data-seed` / `--init-seed` pin the MQAR batch order or the model initialisation while `--seeds` varies the other
+  (rows gain `data_seed` / `init_seed`); `--warmup N` (default unchanged: `min(100, steps // 10)`). Defaults and
+  existing commands unchanged
+- `tests/test_51_mqar_reliability.py` (5 tests: Wilson textbook values and edge cases, counts / order / threshold /
+  key of `seed_reliability`, script defaults unchanged, pinning both seeds makes two runs identical and the summary
+  prints only for >1 seed, flags present); full suite: 423 passed, 10 skipped (`tokenizers` / `transformers` not
+  installed in this run)
+- Measured (GQA attention, 4 layers d_model 64, 8 pairs unless noted, 2,000 steps, lr 1e-3; learns = recall ≥ .9):
+  length 128 with **4** pairs 0 / 5 (all stuck at .30–.31); length 128, 4,000 steps + warm-up 500 on part 2a's
+  failing seeds 1 / 2 / 4: 0 / 3 (.211 .218 .230); init-vs-data grid at length 128: data seed 0 learns with init 1
+  (.998) but not 2 / 4, init 0 learns with data seed 4 (.987) but not 1 / 2 — 4 of 11 runs learn (CI .15–.65), set
+  jointly by both. **Length 64: 9 / 10 seeds** at 2,000 steps (CI .60–.98, median solved step 750); the tenth (seed 9)
+  forms its head late (step 1,500, .883) and reaches .969 at 3,000 steps. Backlog: part 2b split into 2b-ii (MLA vs
+  GQA over 10 seeds on length 64 / 3,000 steps) and 2b-iii. No Tiny Shakespeare run: nothing in the model changed.
+  Doc: `docs/advanced/mqar-reliability.md`
+
 ## 2026-12-25 — Why plain MLA does not learn MQAR, part 2a: separate K / V latents, a bigger up-projection init, and GQA's 1.000 was one lucky seed
 - `llm/mla.py`: `ModelConfig(mla_split_kv=True)` — one RMSNorm'd latent each for keys and values (`[c_k ; c_v]`,
   cache 2·d_c + d_r), built as one 2·d_c latent whose up-projection has its cross blocks masked to zero

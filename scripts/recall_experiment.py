@@ -32,6 +32,13 @@ With --probe-every N, every variant logs the probes during training every N step
 accuracy, dense attention mass on the answer per layer, and for DSA what the indexer picks), and --json
 also gets the trajectories ("history"; docs/advanced/dsa-training-dynamics.md). Add --prev-token to also log the
 best head's mass on the previous token per layer (the first half of an induction head; docs/advanced/mla-recall.md).
+With more than one --seeds value, mqar also prints how many seeds each variant learns on (recall >= .9, with a
+Wilson 95 % interval); --data-seed / --init-seed pin the batch order or the initialisation while the other one
+varies, and --warmup sets the lr warm-up (docs/advanced/mqar-reliability.md).
+
+    # 5) does GQA learn MQAR on every seed? (docs/advanced/mqar-reliability.md)
+    python scripts/recall_experiment.py mqar --seq-len 64 --steps 2000 --seeds 0 1 2 3 4 --lengths 1 --more-pairs \
+        --variants attention
 
     # 4) when does the induction head form? (docs/advanced/dsa-training-dynamics.md)
     python scripts/recall_experiment.py mqar --seq-len 128 --probe-every 100 \
@@ -54,7 +61,7 @@ from llm.config import PRESETS, ModelConfig  # noqa: E402
 from llm.data import TokenDataset  # noqa: E402
 from llm.model import GPT  # noqa: E402
 from llm.recall import (MQARDataset, ProbeLogger, first_step, lm_loss_by_length, recall_accuracy,  # noqa: E402
-                        recall_by_distance, stored_pair_probe)
+                        recall_by_distance, seed_reliability, stored_pair_probe)
 from llm.tokenizer import BPETokenizer  # noqa: E402
 from llm.trainer import TrainConfig, train  # noqa: E402
 
@@ -107,24 +114,47 @@ def parse_variant(kind: str) -> dict:
 
 def fit(model, ds, a, seed, out, dense_steps=0, anneal=0, on_step=None):
     tc = TrainConfig(max_steps=a.steps, batch_size=a.batch_size, lr=a.lr, seed=seed, eval_every=10**9, eval_iters=1,
-                     warmup_steps=min(100, a.steps // 10), weight_decay=a.weight_decay, out_dir=out,
+                     warmup_steps=warmup_steps(a), weight_decay=a.weight_decay, out_dir=out,
                      dsa_dense_steps=dense_steps, dsa_explore_anneal=anneal)
     t0 = time.time()
     train(model, ds, tc, device="cpu", log=lambda *_: None, on_step=on_step)
     return time.time() - t0
 
 
+def warmup_steps(a) -> int:
+    """--warmup if given, else the old default min(100, steps // 10) (so existing commands are unchanged)."""
+    w = getattr(a, "warmup", None)
+    return min(100, a.steps // 10) if w is None else w
+
+
+def run_seeds(a, seed: int) -> tuple[int, int]:
+    """(data seed, init seed) of one run: both = seed unless --data-seed / --init-seed pins one of them,
+    which separates "bad initialisation" from "bad batch order" when a seed fails (docs/advanced/mqar-reliability.md)."""
+    d, i = getattr(a, "data_seed", None), getattr(a, "init_seed", None)
+    return (seed if d is None else d), (seed if i is None else i)
+
+
+def print_reliability(rows, threshold: float = 0.9):
+    """Per variant over all seeds: how many learned (len_x1 >= threshold), Wilson 95 % interval, failed seeds."""
+    print(f"\nreliability (recall at the training length >= {threshold}):")
+    for kind, s in seed_reliability(rows, threshold=threshold).items():
+        step = "" if s["median_solved_step"] is None else f" | median solved step {s['median_solved_step']}"
+        print(f"  {kind:12s} learns {s['learned']}/{s['runs']} | 95% CI {s['lo']:.2f}-{s['hi']:.2f} | "
+              f"failed seeds {s['failed_seeds']}{step}", flush=True)
+
+
 def run_mqar(a):
     task = dict(n_keys=a.n_keys, n_values=a.n_values, n_noise=a.n_noise)
     rows = []
     for seed in a.seeds:
+        data_seed, init_seed = run_seeds(a, seed)
         for kind in a.variants:
-            ds = MQARDataset(a.seq_len, a.pairs, seed=seed, **task)
+            ds = MQARDataset(a.seq_len, a.pairs, seed=data_seed, **task)
             over = parse_variant(kind)
             warm, anneal = over.pop("_warm"), over.pop("_anneal", 0)
             cfg = ModelConfig(vocab_size=ds.vocab_size, d_model=a.d_model, n_layers=4, n_heads=a.d_model // 32,
                               n_kv_heads=1, context_length=a.seq_len, **over)
-            torch.manual_seed(seed)
+            torch.manual_seed(init_seed)
             model = GPT(cfg)
             logger = None
             if a.probe_every:
@@ -132,7 +162,8 @@ def run_mqar(a):
                                      log=lambda s, k=kind: print(f"    {k} {s}", flush=True))
             secs = fit(model, ds, a, seed, "checkpoints/recall_experiment", dense_steps=warm, anneal=anneal,
                        on_step=logger)
-            row = {"variant": kind, "seed": seed, "params": model.num_params(), "secs": secs}
+            row = {"variant": kind, "seed": seed, "data_seed": data_seed, "init_seed": init_seed,
+                   "params": model.num_params(), "secs": secs}
             if logger is not None:
                 row["history"] = logger.history
                 row["induction_step"] = first_step(logger.history, "dense_mass", 0.5)
@@ -158,6 +189,8 @@ def run_mqar(a):
             for k, v in row.items():
                 if k.startswith("probe_"):
                     print(f"    {k[6:]:10s} per layer: " + " ".join(f"{x:.3f}" for x in v), flush=True)
+    if len(a.seeds) > 1:
+        print_reliability(rows)
     return rows
 
 
@@ -195,6 +228,7 @@ def main():
     ap.add_argument("--steps", type=int, default=None, help="default: 2000 (mqar) / 400 (lm)")
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--lr", type=float, default=None, help="default: 1e-3 (mqar: 3e-3 stalls attention before it forms an induction head) / 3e-3 (lm)")
+    ap.add_argument("--warmup", type=int, default=None, help="lr warm-up steps (default: min(100, steps // 10))")
     ap.add_argument("--weight-decay", type=float, default=None, help="default: 0 (mqar) / 0.1 (lm)")
     # mqar
     ap.add_argument("--seq-len", type=int, default=64)
@@ -203,6 +237,8 @@ def main():
     ap.add_argument("--n-keys", type=int, default=32)
     ap.add_argument("--n-values", type=int, default=32)
     ap.add_argument("--n-noise", type=int, default=8)
+    ap.add_argument("--data-seed", type=int, default=None, help="pin the MQAR batch order (default: each --seeds value)")
+    ap.add_argument("--init-seed", type=int, default=None, help="pin the model initialisation (default: each --seeds value)")
     ap.add_argument("--more-pairs", type=int, nargs="*", default=[2, 4], help="also test this many × more pairs (in a this many × longer sequence)")
     ap.add_argument("--distance-edges", type=int, nargs="*", default=[], help="also split recall by query→key distance at these edges")
     ap.add_argument("--probe", action="store_true", help="DSA variants: does the indexer pick each query's answer (per layer)")

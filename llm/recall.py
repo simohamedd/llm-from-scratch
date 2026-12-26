@@ -390,3 +390,46 @@ def first_step(history: list[dict], key: str, threshold: float, layer: int | Non
         if v >= threshold:
             return row["step"]
     return None
+
+
+def wilson_interval(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """95 % Wilson score interval for a success rate of k out of n (e.g. seeds that learn a task).
+
+    With a handful of seeds the plain k/n says little: 5 / 5 is still compatible with a true rate of
+    ~.57, and 2 / 5 with anything from ~.12 to ~.77. Wilson's interval stays inside [0, 1] and is not
+    degenerate at k = 0 or k = n, which is exactly where seed counts tend to land. (0, 1) for n = 0.
+    """
+    if n == 0:
+        return 0.0, 1.0
+    p = k / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z / (1 + z * z / n) * (p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
+def seed_reliability(rows: list[dict], key: str = "len_x1", threshold: float = 0.9,
+                     group: str = "variant") -> dict[str, dict]:
+    """How often does each variant learn the task across seeds?
+
+    rows: one dict per run (as `scripts/recall_experiment.py` writes them), each with `group` (the
+    variant name), "seed" and the final accuracy under `key`. A run *learns* if accuracy >= threshold.
+    Returns, per variant in first-seen order: runs, learned, rate, the Wilson interval (lo, hi), the
+    seeds that failed and, when the rows carry "solved_step" (logged with --probe-every), the (lower) median
+    step at which the runs that learned crossed .9 (None if none did or nothing was logged).
+    """
+    out: dict[str, dict] = {}
+    for r in rows:
+        s = out.setdefault(r[group], {"runs": 0, "learned": 0, "failed_seeds": [], "_steps": []})
+        s["runs"] += 1
+        if r[key] >= threshold:
+            s["learned"] += 1
+            if r.get("solved_step") is not None:
+                s["_steps"].append(r["solved_step"])
+        else:
+            s["failed_seeds"].append(r["seed"])
+    for s in out.values():
+        steps = sorted(s.pop("_steps"))
+        s["rate"] = s["learned"] / s["runs"]
+        s["lo"], s["hi"] = wilson_interval(s["learned"], s["runs"])
+        s["median_solved_step"] = steps[(len(steps) - 1) // 2] if steps else None
+    return out
