@@ -3,6 +3,26 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-27 — Why plain MLA does not learn MQAR, part 2b-ii: GQA 10 / 10, MLA 0 / 10 on every variant (Fisher p ≈ 1.1e-5)
+- `llm/recall.py`: `fisher_exact(k1, n1, k2, n2)` — two-sided Fisher exact test on two seed counts (hypergeometric,
+  same convention as `scipy.stats.fisher_exact`, no new dependency)
+- `llm/model.py`: `GPT.configure_optimizer(..., lr_mults={fragment: mult})` puts matching parameters in their own
+  AdamW groups with `"lr_mult"` (unknown fragments are an error, Muon refuses it); `llm/trainer.py`:
+  `TrainConfig(lr_mults=...)`, every group's lr = schedule · `lr_mult`. Default `None`: the old two groups, unchanged
+- `scripts/recall_experiment.py`: MLA modifier `-latentlr<M>` (`w_dkv` / `w_ukv` at M × lr, e.g.
+  `mla32r32-latentlr3`); the reliability summary adds the Fisher p-value of each variant against the first one
+- `tests/test_52_mla_vs_gqa_seeds.py` (6 tests: Fisher known values / brute-force enumeration / symmetries / the
+  5-of-10 significance threshold, default optimizer groups unchanged, `lr_mults` groups cover every parameter once
+  with the right decay, a 4× multiplier moves only the latent weights ~4× on the first step and 1.0 = no multiplier,
+  `-latentlr` parsing + summary output, end-to-end MQAR run); full suite: 429 passed, 10 skipped (`tokenizers` /
+  `transformers` not installed in this run)
+- Measured (MQAR length 64, 8 pairs, 4 layers d_model 64, 3,000 steps, lr 1e-3, seeds 0–9; learns = recall ≥ .9):
+  GQA attention **10 / 10** (CI .72–1.00, median solved step 750, seed 9 at 2,500); `mla32r32` 0 / 10 (.175–.219),
+  `mla32r32-split` 0 / 10 (.163–.203), `mla32r32-upinit` 0 / 10 (.189–.217), `mla32r32-latentlr3` 0 / 10
+  (.176–.206) — each p ≈ 1.1e-5 vs GQA. Max previous-token mass: GQA .64–.83 on every seed, MLA ≤ .21 on every run
+  (≤ .16 with the 3× latent lr). Tiny Shakespeare nano, 300 steps: `mla32r32` 3.066 / 3.055 (seeds 0 / 1) vs
+  `-latentlr3` 3.058 / 3.124 — no help; GQA 3.024 (seed 0). Doc: `docs/advanced/mla-vs-gqa-seeds.md`
+
 ## 2026-12-26 — Why plain MLA does not learn MQAR, part 2b-i: GQA learns MQAR reliably at length 64, and length 128 is a coin flip
 - `llm/recall.py`: `wilson_interval(k, n)` (95 % Wilson score interval for a success count, not degenerate at 0 / n
   or n / n) and `seed_reliability(rows, key="len_x1", threshold=.9)` (per variant: runs, learned, rate, interval,

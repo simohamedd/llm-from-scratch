@@ -45,6 +45,7 @@ class TrainConfig:
     decay_shape: str = "sqrt"    # wsd: "linear" | "cosine" | "sqrt" (1-sqrt)
     dsa_dense_steps: int = 0     # DeepSeek Sparse Attention: dense warm-up steps before top-k (llm/sparse_attention.py)
     dsa_explore_anneal: int = 0  # DSA: decay the dsa_explore random keys linearly to 0 over this many steps (0 = constant)
+    lr_mults: dict | None = None  # {param-name fragment: lr multiplier}, e.g. {"w_dkv": 3} (GPT.configure_optimizer)
 
 
 def pick_device() -> str:
@@ -121,7 +122,7 @@ def train(model: GPT, dataset, tc: TrainConfig, device: str | None = None, log=p
         log = lambda *a, **k: None  # noqa: E731
     use_bf16 = device == "cuda" and torch.cuda.is_bf16_supported()
     ctx = torch.autocast(device_type="cuda", dtype=torch.bfloat16) if use_bf16 else torch.autocast("cpu", enabled=False)
-    opt = model.configure_optimizer(tc.lr, tc.weight_decay, optimizer=tc.optimizer)
+    opt = model.configure_optimizer(tc.lr, tc.weight_decay, optimizer=tc.optimizer, lr_mults=tc.lr_mults)
     run = torch.compile(model) if tc.compile and hasattr(torch, "compile") else model
     best_val, out = float("inf"), Path(tc.out_dir)
     log(f"device={device} params={model.num_params()/1e6:.2f}M bf16={use_bf16} optimizer={tc.optimizer} schedule={tc.schedule}")
@@ -142,7 +143,7 @@ def train(model: GPT, dataset, tc: TrainConfig, device: str | None = None, log=p
             on_step(step, model)
         lr = lr_at(step, tc)
         for g in opt.param_groups:
-            g["lr"] = lr
+            g["lr"] = lr * g.get("lr_mult", 1.0)
         if step % tc.eval_every == 0 or step == tc.max_steps:
             losses = estimate_loss(run, dataset, tc, device, ctx)
             log(f"step {step:5d} | train {losses['train']:.4f} | val {losses['val']:.4f} | "

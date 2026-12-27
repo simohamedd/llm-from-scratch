@@ -34,11 +34,16 @@ also gets the trajectories ("history"; docs/advanced/dsa-training-dynamics.md). 
 best head's mass on the previous token per layer (the first half of an induction head; docs/advanced/mla-recall.md).
 With more than one --seeds value, mqar also prints how many seeds each variant learns on (recall >= .9, with a
 Wilson 95 % interval); --data-seed / --init-seed pin the batch order or the initialisation while the other one
-varies, and --warmup sets the lr warm-up (docs/advanced/mqar-reliability.md).
+varies, and --warmup sets the lr warm-up (docs/advanced/mqar-reliability.md). From the second variant on, the
+summary adds a two-sided Fisher exact p-value against the first variant (docs/advanced/mla-vs-gqa-seeds.md).
 
     # 5) does GQA learn MQAR on every seed? (docs/advanced/mqar-reliability.md)
     python scripts/recall_experiment.py mqar --seq-len 64 --steps 2000 --seeds 0 1 2 3 4 --lengths 1 --more-pairs \
         --variants attention
+
+    # 6) MLA vs GQA over 10 seeds, with the Fisher exact test (docs/advanced/mla-vs-gqa-seeds.md)
+    python scripts/recall_experiment.py mqar --seq-len 64 --steps 3000 --seeds 0 1 2 3 4 5 6 7 8 9 --lengths 1 \
+        --more-pairs --variants attention mla32r32 mla32r32-latentlr3
 
     # 4) when does the induction head form? (docs/advanced/dsa-training-dynamics.md)
     python scripts/recall_experiment.py mqar --seq-len 128 --probe-every 100 \
@@ -60,8 +65,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from llm.config import PRESETS, ModelConfig  # noqa: E402
 from llm.data import TokenDataset  # noqa: E402
 from llm.model import GPT  # noqa: E402
-from llm.recall import (MQARDataset, ProbeLogger, first_step, lm_loss_by_length, recall_accuracy,  # noqa: E402
-                        recall_by_distance, seed_reliability, stored_pair_probe)
+from llm.recall import (MQARDataset, ProbeLogger, first_step, fisher_exact, lm_loss_by_length,  # noqa: E402
+                        recall_accuracy, recall_by_distance, seed_reliability, stored_pair_probe)
 from llm.tokenizer import BPETokenizer  # noqa: E402
 from llm.trainer import TrainConfig, train  # noqa: E402
 
@@ -81,19 +86,25 @@ def parse_variant(kind: str) -> dict:
     'mla32' -> Multi-head Latent Attention with a 32-dim cached latent (16 RoPE dims; 'mla32r32' -> 32 RoPE dims,
     docs/advanced/mla-recall.md); modifiers '-split' (separate K / V latents) and '-upinit' (W_uk / W_uv
     initialised with std 1/sqrt(d_c)) come right after, e.g. 'mla32r32-split-upinit' (docs/advanced/mla-split-kv.md);
+    '-latentlr<M>' trains the latent projections w_dkv / w_ukv with M × the lr ("_lr_mults",
+    docs/advanced/mla-vs-gqa-seeds.md);
     'mla32-<variant>' puts any
     attention variant on MLA, e.g. 'mla32-dsa16-explore16-anneal1000' (DSA on MLA, docs/advanced/dsa-mla.md).
     """
-    m = re.fullmatch(r"mla(\d+)(?:r(\d+))?((?:-(?:split|upinit))*)(?:-(.+))?", kind)
+    m = re.fullmatch(r"mla(\d+)(?:r(\d+))?((?:-(?:split|upinit|latentlr\d+(?:\.\d+)?))*)(?:-(.+))?", kind)
     if m:
         d_c, mods = int(m.group(1)), m.group(3).split("-")[1:]
-        if len(set(mods)) < len(mods):
+        if len({re.sub(r"[\d.]+$", "", x) for x in mods}) < len(mods):
             raise argparse.ArgumentTypeError(f"repeated MLA modifier in {kind!r}")
         over = {**parse_variant(m.group(4) or "attention"), "mla_kv_rank": d_c, "mla_rope_dim": int(m.group(2) or 16)}
         if "split" in mods:
             over["mla_split_kv"] = True
         if "upinit" in mods:
             over["mla_up_std"] = d_c ** -0.5
+        for x in mods:
+            if x.startswith("latentlr"):
+                mult = float(x[len("latentlr"):])
+                over["_lr_mults"] = {"w_dkv": mult, "w_ukv": mult}
         return over
     if kind in RATIOS:
         return {"deltanet_ratio": RATIOS[kind], "deltanet_gate": GATES.get(kind, "head"), "_warm": 0}
@@ -112,10 +123,10 @@ def parse_variant(kind: str) -> dict:
     raise argparse.ArgumentTypeError(f"unknown variant {kind!r}")
 
 
-def fit(model, ds, a, seed, out, dense_steps=0, anneal=0, on_step=None):
+def fit(model, ds, a, seed, out, dense_steps=0, anneal=0, on_step=None, lr_mults=None):
     tc = TrainConfig(max_steps=a.steps, batch_size=a.batch_size, lr=a.lr, seed=seed, eval_every=10**9, eval_iters=1,
                      warmup_steps=warmup_steps(a), weight_decay=a.weight_decay, out_dir=out,
-                     dsa_dense_steps=dense_steps, dsa_explore_anneal=anneal)
+                     dsa_dense_steps=dense_steps, dsa_explore_anneal=anneal, lr_mults=lr_mults)
     t0 = time.time()
     train(model, ds, tc, device="cpu", log=lambda *_: None, on_step=on_step)
     return time.time() - t0
@@ -135,12 +146,18 @@ def run_seeds(a, seed: int) -> tuple[int, int]:
 
 
 def print_reliability(rows, threshold: float = 0.9):
-    """Per variant over all seeds: how many learned (len_x1 >= threshold), Wilson 95 % interval, failed seeds."""
+    """Per variant over all seeds: how many learned (len_x1 >= threshold), Wilson 95 % interval, failed seeds,
+    and (from the second variant on) the two-sided Fisher exact p-value against the first variant."""
     print(f"\nreliability (recall at the training length >= {threshold}):")
-    for kind, s in seed_reliability(rows, threshold=threshold).items():
+    stats = seed_reliability(rows, threshold=threshold)
+    base = next(iter(stats))
+    for kind, s in stats.items():
         step = "" if s["median_solved_step"] is None else f" | median solved step {s['median_solved_step']}"
+        b = stats[base]
+        vs = "" if kind == base else \
+            f" | Fisher p vs {base} {fisher_exact(s['learned'], s['runs'], b['learned'], b['runs']):.2g}"
         print(f"  {kind:12s} learns {s['learned']}/{s['runs']} | 95% CI {s['lo']:.2f}-{s['hi']:.2f} | "
-              f"failed seeds {s['failed_seeds']}{step}", flush=True)
+              f"failed seeds {s['failed_seeds']}{step}{vs}", flush=True)
 
 
 def run_mqar(a):
@@ -151,7 +168,7 @@ def run_mqar(a):
         for kind in a.variants:
             ds = MQARDataset(a.seq_len, a.pairs, seed=data_seed, **task)
             over = parse_variant(kind)
-            warm, anneal = over.pop("_warm"), over.pop("_anneal", 0)
+            warm, anneal, mults = over.pop("_warm"), over.pop("_anneal", 0), over.pop("_lr_mults", None)
             cfg = ModelConfig(vocab_size=ds.vocab_size, d_model=a.d_model, n_layers=4, n_heads=a.d_model // 32,
                               n_kv_heads=1, context_length=a.seq_len, **over)
             torch.manual_seed(init_seed)
@@ -161,7 +178,7 @@ def run_mqar(a):
                 logger = ProbeLogger(a.seq_len, a.pairs, every=a.probe_every, prev_token=a.prev_token, **task,
                                      log=lambda s, k=kind: print(f"    {k} {s}", flush=True))
             secs = fit(model, ds, a, seed, "checkpoints/recall_experiment", dense_steps=warm, anneal=anneal,
-                       on_step=logger)
+                       on_step=logger, lr_mults=mults)
             row = {"variant": kind, "seed": seed, "data_seed": data_seed, "init_seed": init_seed,
                    "params": model.num_params(), "secs": secs}
             if logger is not None:
@@ -202,11 +219,12 @@ def run_lm(a):
     for seed in a.seeds:
         for kind in a.variants:
             over = parse_variant(kind)
-            warm, anneal = over.pop("_warm"), over.pop("_anneal", 0)
+            warm, anneal, mults = over.pop("_warm"), over.pop("_anneal", 0), over.pop("_lr_mults", None)
             cfg = ModelConfig(**{**cfg0.to_dict(), "vocab_size": tok.vocab_size, **over})
             torch.manual_seed(seed)
             model = GPT(cfg)
-            secs = fit(model, ds, a, seed, "checkpoints/recall_experiment", dense_steps=warm, anneal=anneal)
+            secs = fit(model, ds, a, seed, "checkpoints/recall_experiment", dense_steps=warm, anneal=anneal,
+                       lr_mults=mults)
             losses = lm_loss_by_length(model, ds.splits["val"], a.lengths, n_windows=a.windows)
             rows.append({"variant": kind, "seed": seed, "secs": secs, **{f"loss_{n}": v for n, v in losses.items()}})
             cells = " | ".join(f"@{n} {v:.3f}" for n, v in losses.items())

@@ -373,14 +373,36 @@ class GPT(nn.Module):
         losses = [b.ffn.aux_loss for b in blocks if isinstance(b.ffn, MoEFFN)]
         return torch.stack(losses).mean() if losses else torch.tensor(0.0)
 
-    def configure_optimizer(self, lr: float, weight_decay: float = 0.1, betas=(0.9, 0.95), optimizer: str = "adamw"):
+    def configure_optimizer(self, lr: float, weight_decay: float = 0.1, betas=(0.9, 0.95), optimizer: str = "adamw",
+                            lr_mults: dict[str, float] | None = None):
+        """AdamW (or Muon) param groups. lr_mults: optional {name fragment: multiplier} — every parameter whose
+        name contains a fragment (first match wins) gets its own group with "lr_mult", which the trainer
+        multiplies into the scheduled lr, e.g. {"w_dkv": 3, "w_ukv": 3} trains MLA's latent projections 3×
+        faster (docs/advanced/mla-vs-gqa-seeds.md). None / {} = the usual two groups, unchanged."""
         if optimizer == "muon":  # Muon on hidden matrices, AdamW on the rest. See llm/muon.py
+            if lr_mults:
+                raise ValueError("lr_mults is only supported with optimizer='adamw'")
             from .muon import Muon, muon_param_groups
             return Muon(muon_param_groups(self, weight_decay), lr=lr, betas=betas)
         if optimizer != "adamw":
             raise ValueError(f"unknown optimizer {optimizer!r} (use 'adamw' or 'muon')")
         # no weight decay on norms / 1-D params (standard practice)
-        decay = [p for p in self.parameters() if p.requires_grad and p.dim() >= 2]
-        no_decay = [p for p in self.parameters() if p.requires_grad and p.dim() < 2]
-        groups = [{"params": decay, "weight_decay": weight_decay}, {"params": no_decay, "weight_decay": 0.0}]
+        if not lr_mults:
+            decay = [p for p in self.parameters() if p.requires_grad and p.dim() >= 2]
+            no_decay = [p for p in self.parameters() if p.requires_grad and p.dim() < 2]
+            groups = [{"params": decay, "weight_decay": weight_decay}, {"params": no_decay, "weight_decay": 0.0}]
+            return torch.optim.AdamW(groups, lr=lr, betas=betas)
+        by_key: dict[tuple[bool, float], list] = {}
+        matched = set()
+        for name, p in self.named_parameters():
+            if not p.requires_grad:
+                continue
+            frag = next((f for f in lr_mults if f in name), None)
+            if frag is not None:
+                matched.add(frag)
+            by_key.setdefault((p.dim() >= 2, float(lr_mults[frag]) if frag else 1.0), []).append(p)
+        if missing := set(lr_mults) - matched:
+            raise ValueError(f"lr_mults fragments match no parameter: {sorted(missing)}")
+        groups = [{"params": ps, "weight_decay": weight_decay if dec else 0.0, "lr_mult": m}
+                  for (dec, m), ps in by_key.items()]
         return torch.optim.AdamW(groups, lr=lr, betas=betas)

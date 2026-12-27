@@ -433,3 +433,26 @@ def seed_reliability(rows: list[dict], key: str = "len_x1", threshold: float = 0
         s["lo"], s["hi"] = wilson_interval(s["learned"], s["runs"])
         s["median_solved_step"] = steps[(len(steps) - 1) // 2] if steps else None
     return out
+
+
+def fisher_exact(k1: int, n1: int, k2: int, n2: int) -> float:
+    """Two-sided Fisher exact test: is "k1 of n1 seeds learn" different from "k2 of n2 seeds learn"?
+
+    The 2 × 2 table [[k1, n1 − k1], [k2, n2 − k2]] has fixed margins; under "both variants have the
+    same success rate" the count in the top-left cell is hypergeometric:
+
+        P(X = x) = C(K, x) · C(N − K, n1 − x) / C(N, n1),   K = k1 + k2, N = n1 + n2
+
+    The p-value sums P(X = x) over every table at most as likely as the observed one (the usual
+    two-sided rule, as in scipy.stats.fisher_exact). Exact, so it is valid for the small seed counts
+    where a chi-square test is not: 10 / 10 vs 0 / 10 gives p ≈ 1.1e-5, 10 / 10 vs 6 / 10 is p ≈ .087,
+    and 5 / 5 vs 2 / 5 only p ≈ .17.
+    """
+    from math import comb
+    if not (0 <= k1 <= n1 and 0 <= k2 <= n2):
+        raise ValueError(f"need 0 <= k <= n, got {k1}/{n1} and {k2}/{n2}")
+    K, N = k1 + k2, n1 + n2
+    total = comb(N, n1)
+    probs = [comb(K, x) * comb(N - K, n1 - x) / total for x in range(max(0, n1 - (N - K)), min(K, n1) + 1)]
+    observed = comb(K, k1) * comb(N - K, n1 - k1) / total
+    return min(1.0, sum(p for p in probs if p <= observed * (1 + 1e-7)))
