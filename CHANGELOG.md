@@ -3,6 +3,26 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-28 — Why plain MLA does not learn MQAR, part 2b-iii-a: a zero-initialised gate on the content logits does not help — the values through the latent are the blocker
+- `llm/mla.py`: `ModelConfig(mla_nope_gate=True)` — a learned per-head scalar `nope_gate` on the content (no-RoPE)
+  logits, initialised at 0, so each MLA head starts as rotary-key-only attention (`MLAttention.gate_nope` scales
+  `q_nope`; exact on the naive, absorbed and merged paths — `merge_weights` folds it into `W_qlat` — and in the DSA
+  indexer's KL target; nothing new cached, trunk init unchanged). Off by default: existing models, checkpoints and
+  tests unchanged
+- `scripts/recall_experiment.py`: MLA modifier `-nopegate` (e.g. `mla32r32-nopegate`); `scripts/train.py --mla-nope-gate`
+- `tests/test_53_mla_nope_gate.py` (7 tests: defaults unchanged, zero init + same trunk weights + same cache width + no-op
+  without MLA, g = 0 gives exactly the rotary-only logits and ignores `W_uk`, per-head blend of rotary and full
+  logits, naive = absorbed = merged and cached decoding = full forward incl. query compression / split latents / DSA,
+  the gate gets gradient while `W_uk` does not at g = 0 and a gated model trains, variant modifier + train flag); full
+  suite: 436 passed, 10 skipped (`tokenizers` / `transformers` not installed in this run)
+- Measured (MQAR length 64, 8 pairs, 4 layers d_model 64, 3,000 steps, lr 1e-3; learns = recall ≥ .9):
+  `mla32r32-nopegate` **0 / 5** (.176–.199, max previous-token mass .16–.19; p ≈ 3.3e-4 vs GQA's 10 / 10). Part 1's
+  ablations on this yardstick: `nonope` (latent in the values only) 0 / 5, `nonope+vx` (latent nowhere) **4 / 5**
+  (p = .048 vs `nonope`), `nonope+nonorm` 0 / 2, `nonope` with `W_uv` std 1/sqrt(d_c) 0 / 3, `nonope` with a 64-dim
+  latent 0 / 3 — the content logits are not the blocker, values read through the latent are. Tiny Shakespeare nano,
+  300 steps, seed 0: `mla32r32` 3.066 (same as part 2b-ii), `-nopegate` 3.103 — no help. Backlog: part 2b-iii split;
+  2b-iii-b = make values through the latent learn. Doc: `docs/advanced/mla-nope-gate.md`
+
 ## 2026-12-27 — Why plain MLA does not learn MQAR, part 2b-ii: GQA 10 / 10, MLA 0 / 10 on every variant (Fisher p ≈ 1.1e-5)
 - `llm/recall.py`: `fisher_exact(k1, n1, k2, n2)` — two-sided Fisher exact test on two seed counts (hypergeometric,
   same convention as `scipy.stats.fisher_exact`, no new dependency)

@@ -36,6 +36,7 @@ class ModelConfig:
     mla_q_rank: int = 0         # low-rank query bottleneck c_q; 0 = full-rank wq (DeepSeek-V3: 1536)
     mla_split_kv: bool = False  # separate latents for keys and values (2 · mla_kv_rank cached); DeepSeek shares one
     mla_up_std: float = 0.0     # init std of the up-projection W_uk / W_uv; 0 = the usual 0.02 (docs/advanced/mla-split-kv.md)
+    mla_nope_gate: bool = False # learned per-head scale on the content (no-RoPE) logits, initialised at 0 (docs/advanced/mla-nope-gate.md)
     # RoPE scaling for longer context ("" = off). See llm/rope_scaling.py
     rope_scaling: str = ""      # "linear" (Position Interpolation), "ntk" (NTK-aware) or "yarn"
     rope_factor: float = 1.0    # new length / original length, e.g. 4 (Qwen2.5 YaRN: 4, DeepSeek-V3: 40)

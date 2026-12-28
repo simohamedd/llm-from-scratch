@@ -87,11 +87,12 @@ def parse_variant(kind: str) -> dict:
     docs/advanced/mla-recall.md); modifiers '-split' (separate K / V latents) and '-upinit' (W_uk / W_uv
     initialised with std 1/sqrt(d_c)) come right after, e.g. 'mla32r32-split-upinit' (docs/advanced/mla-split-kv.md);
     '-latentlr<M>' trains the latent projections w_dkv / w_ukv with M × the lr ("_lr_mults",
-    docs/advanced/mla-vs-gqa-seeds.md);
+    docs/advanced/mla-vs-gqa-seeds.md); '-nopegate' scales the content logits by a learned per-head scalar
+    initialised at 0 (docs/advanced/mla-nope-gate.md);
     'mla32-<variant>' puts any
     attention variant on MLA, e.g. 'mla32-dsa16-explore16-anneal1000' (DSA on MLA, docs/advanced/dsa-mla.md).
     """
-    m = re.fullmatch(r"mla(\d+)(?:r(\d+))?((?:-(?:split|upinit|latentlr\d+(?:\.\d+)?))*)(?:-(.+))?", kind)
+    m = re.fullmatch(r"mla(\d+)(?:r(\d+))?((?:-(?:split|upinit|nopegate|latentlr\d+(?:\.\d+)?))*)(?:-(.+))?", kind)
     if m:
         d_c, mods = int(m.group(1)), m.group(3).split("-")[1:]
         if len({re.sub(r"[\d.]+$", "", x) for x in mods}) < len(mods):
@@ -101,6 +102,8 @@ def parse_variant(kind: str) -> dict:
             over["mla_split_kv"] = True
         if "upinit" in mods:
             over["mla_up_std"] = d_c ** -0.5
+        if "nopegate" in mods:
+            over["mla_nope_gate"] = True
         for x in mods:
             if x.startswith("latentlr"):
                 mult = float(x[len("latentlr"):])

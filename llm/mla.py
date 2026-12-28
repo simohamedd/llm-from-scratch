@@ -65,7 +65,17 @@ It is built as one 2·d_c latent whose up-projection has the two off-diagonal bl
 (`_ukv_weight`), so the cache, absorption, merged weights and DSA gathering all work unchanged.
 mla_up_std sets the init std of W_uk / W_uv (0 = the usual 0.02; e.g. 1/sqrt(d_c)).
 
-Opt-in: ModelConfig(mla_kv_rank=d_c, mla_rope_dim=d_r, mla_q_rank=d_q, mla_split_kv, mla_up_std). mla_kv_rank = 0 (default)
+Gated content logits (a diagnostic, docs/advanced/mla-nope-gate.md). With mla_nope_gate=True each head
+multiplies its content (no-RoPE) query by a learned scalar g_h, initialised at 0:
+
+    score_h = g_h · (q_nope_h · k_nope_h) + q_rope_h · k_rope
+
+so the layer starts as pure rotary-key attention (the latent feeds only the values) and the
+position-free content logits are blended in only as fast as training finds them useful. Because
+g_h scales q_nope_h it is exact on every path (naive, absorbed, merged — where it is folded into
+W_qlat — and the DSA indexer's KL target). It adds H parameters per layer and nothing to the cache.
+
+Opt-in: ModelConfig(mla_kv_rank=d_c, mla_rope_dim=d_r, mla_q_rank=d_q, mla_split_kv, mla_up_std, mla_nope_gate). mla_kv_rank = 0 (default)
 keeps the GQA attention of Chapter 2. Works with the KV cache, sliding windows and attention soft-capping.
 """
 from __future__ import annotations
@@ -126,6 +136,8 @@ class MLAttention(nn.Module):
         self.dropout = cfg.dropout
         self.window = layer_window(cfg.sliding_window, cfg.global_every, layer_idx)
         self.scale = 1.0 / math.sqrt(self.hd + self.dr)
+        # learned per-head scale on the content logits, starting at 0 (None = off, DeepSeek's MLA)
+        self.nope_gate = nn.Parameter(torch.zeros(self.H)) if cfg.mla_nope_gate else None
         # precomputed absorbed weights for decoding (None until merge_weights() is called)
         for name in ("w_qlat", "w_qrope", "w_ov"):
             self.register_buffer(name, None, persistent=False)
@@ -156,6 +168,10 @@ class MLAttention(nn.Module):
         w = self.w_ukv.weight
         return w * self.ukv_mask if self.split else w
 
+    def gate_nope(self, q_nope: torch.Tensor) -> torch.Tensor:
+        """q_nope (B, H, T, head_dim) scaled by the per-head content gate g_h (unchanged when the gate is off)."""
+        return q_nope if self.nope_gate is None else q_nope * self.nope_gate.view(1, -1, 1, 1).to(q_nope.dtype)
+
     @property
     def merged(self) -> bool:
         return self.w_ov is not None
@@ -172,6 +188,8 @@ class MLAttention(nn.Module):
         w = self._ukv_weight().view(H, 2 * hd, dc)
         w_uk, w_uv = w[:, :hd], w[:, hd:]                            # (H, hd, d_c) each
         wo = self.wo.weight.view(-1, H, hd)                          # (d_model, H, hd)
+        if self.nope_gate is not None:                               # fold g_h into the content query
+            w_qnope = w_qnope * self.nope_gate.view(H, 1, 1)
         self.w_qlat = torch.einsum("hdc,hdi->hci", w_uk, w_qnope).reshape(H * dc, -1)
         self.w_qrope = w_qrope.reshape(H * dr, -1).clone()
         self.w_ov = torch.einsum("mhd,hdc->mhc", wo, w_uv).reshape(wo.shape[0], H * dc)
@@ -206,7 +224,7 @@ class MLAttention(nn.Module):
             return F.linear(o_lat.transpose(1, 2).reshape(B, T, -1), self.w_ov)
         q = self.q_proj(qin).view(B, T, self.H, self.hd + self.dr).transpose(1, 2)
         q_nope, q_rope = q.split([self.hd, self.dr], dim=-1)
-        q_rope = apply_rope(q_rope, cos, sin)
+        q_nope, q_rope = self.gate_nope(q_nope), apply_rope(q_rope, cos, sin)
         if absorb:
             y = self._absorbed(q_nope, q_rope, c_kv, k_rope, pad_mask)
         else:
@@ -221,6 +239,7 @@ class MLAttention(nn.Module):
         B, T = qin.shape[:2]
         q = self.q_proj(qin).view(B, T, self.H, self.hd + self.dr).transpose(1, 2)
         q_nope, q_rope = q.split([self.hd, self.dr], dim=-1)
+        q_nope = self.gate_nope(q_nope)
         w_uk = self._ukv_weight().view(self.H, 2 * self.hd, self.dc)[:, :self.hd]
         q_lat = torch.einsum("bhtd,hdc->bhtc", q_nope, w_uk)
         s = q_lat @ c_kv.transpose(-2, -1) + apply_rope(q_rope, cos, sin) @ k_rope.transpose(-2, -1)
