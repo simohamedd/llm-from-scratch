@@ -273,6 +273,14 @@ class GPT(nn.Module):
             for b in softmax_attention_blocks(self):
                 b.attn.indexer = make_indexer(cfg, b.attn.layer_idx)
                 b.attn.indexer.apply(self._init_weights)
+        # MLA annealed value skip (llm/mla.py): W_vx built last of all, so every other weight starts
+        # exactly as in plain MLA
+        if cfg.mla_kv_rank > 0 and cfg.mla_v_skip:
+            for b in self.blocks:
+                if hasattr(b.attn, "w_vx") and hasattr(b.attn, "v_skip"):
+                    b.attn.w_vx = nn.Linear(cfg.d_model, cfg.n_heads * cfg.head_dim, bias=False).to(
+                        b.attn.w_dkv.weight.device)
+                    self._init_weights(b.attn.w_vx)
 
     @staticmethod
     def _init_weights(m):

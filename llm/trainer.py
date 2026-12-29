@@ -46,6 +46,8 @@ class TrainConfig:
     dsa_dense_steps: int = 0     # DeepSeek Sparse Attention: dense warm-up steps before top-k (llm/sparse_attention.py)
     dsa_explore_anneal: int = 0  # DSA: decay the dsa_explore random keys linearly to 0 over this many steps (0 = constant)
     lr_mults: dict | None = None  # {param-name fragment: lr multiplier}, e.g. {"w_dkv": 3} (GPT.configure_optimizer)
+    mla_v_skip_hold: int = 0     # MLA value skip (ModelConfig.mla_v_skip): alpha = 1 for this many steps,
+    mla_v_skip_decay: int = 0    # ... then linear to 0 over this many (both 0 = leave alpha alone; llm/mla.py)
 
 
 def pick_device() -> str:
@@ -131,8 +133,14 @@ def train(model: GPT, dataset, tc: TrainConfig, device: str | None = None, log=p
             f"global batch={tc.batch_size * tc.grad_accum * env.world_size}")
     if tc.dsa_explore_anneal > 0 and (model.cfg.dsa_topk <= 0 or model.cfg.dsa_explore <= 0):
         raise ValueError("dsa_explore_anneal needs a DSA model with dsa_explore > 0 (the starting number of keys)")
+    v_skip = tc.mla_v_skip_hold > 0 or tc.mla_v_skip_decay > 0
+    if v_skip and not (model.cfg.mla_kv_rank > 0 and model.cfg.mla_v_skip):
+        raise ValueError("mla_v_skip_hold / mla_v_skip_decay need an MLA model with mla_v_skip=True")
     t0 = time.time()
     for step in range(tc.max_steps + 1):
+        if v_skip:                               # MLA value-skip scaffold: alpha 1 -> 0
+            from .mla import set_v_skip, v_skip_at
+            set_v_skip(model, v_skip_at(step, tc.mla_v_skip_hold, tc.mla_v_skip_decay))
         if tc.dsa_explore_anneal > 0:            # exploration schedule: dsa_explore random keys -> 0
             from .sparse_attention import explore_at, set_explore
             set_explore(model, explore_at(step, model.cfg.dsa_explore, tc.dsa_explore_anneal))

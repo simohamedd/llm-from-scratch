@@ -25,7 +25,9 @@ query while training), "-anneal<N>" (those n keys decay linearly to 0 over the f
 docs/advanced/dsa-explore-schedule.md) and "-klall" (indexer distilled on all keys) suffixes (docs/advanced/dsa-explore.md).
 An "mla<D>-" prefix runs a variant on Multi-head Latent Attention with a D-dim latent ("mla32",
 "mla32-dsa16-explore16-anneal1000"; docs/advanced/dsa-mla.md), with optional "-split" / "-upinit" MLA
-modifiers right after the latent size ("mla32r32-split-upinit"; docs/advanced/mla-split-kv.md).
+modifiers right after the latent size ("mla32r32-split-upinit"; docs/advanced/mla-split-kv.md), and
+"-vskip<H>d<D>" (an annealed value skip from x: alpha = 1 for H steps, then linear to 0 over D steps,
+"mla32r32-vskip1000d1000"; docs/advanced/mla-value-skip.md).
 With --probe, DSA variants also report per layer whether the indexer picks the answer of each query
 (llm/recall.py stored_pair_probe).
 With --probe-every N, every variant logs the probes during training every N steps (llm/recall.py ProbeLogger:
@@ -88,14 +90,15 @@ def parse_variant(kind: str) -> dict:
     initialised with std 1/sqrt(d_c)) come right after, e.g. 'mla32r32-split-upinit' (docs/advanced/mla-split-kv.md);
     '-latentlr<M>' trains the latent projections w_dkv / w_ukv with M × the lr ("_lr_mults",
     docs/advanced/mla-vs-gqa-seeds.md); '-nopegate' scales the content logits by a learned per-head scalar
-    initialised at 0 (docs/advanced/mla-nope-gate.md);
+    initialised at 0 (docs/advanced/mla-nope-gate.md); '-vskip<H>d<D>' adds a value skip from x that is held at 1
+    for H steps and annealed linearly to 0 over D more ("_vskip" = (H, D), docs/advanced/mla-value-skip.md);
     'mla32-<variant>' puts any
     attention variant on MLA, e.g. 'mla32-dsa16-explore16-anneal1000' (DSA on MLA, docs/advanced/dsa-mla.md).
     """
-    m = re.fullmatch(r"mla(\d+)(?:r(\d+))?((?:-(?:split|upinit|nopegate|latentlr\d+(?:\.\d+)?))*)(?:-(.+))?", kind)
+    m = re.fullmatch(r"mla(\d+)(?:r(\d+))?((?:-(?:split|upinit|nopegate|latentlr\d+(?:\.\d+)?|vskip\d+d\d+))*)(?:-(.+))?", kind)
     if m:
         d_c, mods = int(m.group(1)), m.group(3).split("-")[1:]
-        if len({re.sub(r"[\d.]+$", "", x) for x in mods}) < len(mods):
+        if len({re.sub(r"[\d.d]+$", "", x) for x in mods}) < len(mods):
             raise argparse.ArgumentTypeError(f"repeated MLA modifier in {kind!r}")
         over = {**parse_variant(m.group(4) or "attention"), "mla_kv_rank": d_c, "mla_rope_dim": int(m.group(2) or 16)}
         if "split" in mods:
@@ -108,6 +111,9 @@ def parse_variant(kind: str) -> dict:
             if x.startswith("latentlr"):
                 mult = float(x[len("latentlr"):])
                 over["_lr_mults"] = {"w_dkv": mult, "w_ukv": mult}
+            if x.startswith("vskip"):
+                hold, decay = x[len("vskip"):].split("d")
+                over["mla_v_skip"], over["_vskip"] = True, (int(hold), int(decay))
         return over
     if kind in RATIOS:
         return {"deltanet_ratio": RATIOS[kind], "deltanet_gate": GATES.get(kind, "head"), "_warm": 0}
@@ -126,10 +132,11 @@ def parse_variant(kind: str) -> dict:
     raise argparse.ArgumentTypeError(f"unknown variant {kind!r}")
 
 
-def fit(model, ds, a, seed, out, dense_steps=0, anneal=0, on_step=None, lr_mults=None):
+def fit(model, ds, a, seed, out, dense_steps=0, anneal=0, on_step=None, lr_mults=None, vskip=(0, 0)):
     tc = TrainConfig(max_steps=a.steps, batch_size=a.batch_size, lr=a.lr, seed=seed, eval_every=10**9, eval_iters=1,
                      warmup_steps=warmup_steps(a), weight_decay=a.weight_decay, out_dir=out,
-                     dsa_dense_steps=dense_steps, dsa_explore_anneal=anneal, lr_mults=lr_mults)
+                     dsa_dense_steps=dense_steps, dsa_explore_anneal=anneal, lr_mults=lr_mults,
+                     mla_v_skip_hold=vskip[0], mla_v_skip_decay=vskip[1])
     t0 = time.time()
     train(model, ds, tc, device="cpu", log=lambda *_: None, on_step=on_step)
     return time.time() - t0
@@ -172,6 +179,7 @@ def run_mqar(a):
             ds = MQARDataset(a.seq_len, a.pairs, seed=data_seed, **task)
             over = parse_variant(kind)
             warm, anneal, mults = over.pop("_warm"), over.pop("_anneal", 0), over.pop("_lr_mults", None)
+            vskip = over.pop("_vskip", (0, 0))
             cfg = ModelConfig(vocab_size=ds.vocab_size, d_model=a.d_model, n_layers=4, n_heads=a.d_model // 32,
                               n_kv_heads=1, context_length=a.seq_len, **over)
             torch.manual_seed(init_seed)
@@ -181,7 +189,7 @@ def run_mqar(a):
                 logger = ProbeLogger(a.seq_len, a.pairs, every=a.probe_every, prev_token=a.prev_token, **task,
                                      log=lambda s, k=kind: print(f"    {k} {s}", flush=True))
             secs = fit(model, ds, a, seed, "checkpoints/recall_experiment", dense_steps=warm, anneal=anneal,
-                       on_step=logger, lr_mults=mults)
+                       on_step=logger, lr_mults=mults, vskip=vskip)
             row = {"variant": kind, "seed": seed, "data_seed": data_seed, "init_seed": init_seed,
                    "params": model.num_params(), "secs": secs}
             if logger is not None:
@@ -223,11 +231,12 @@ def run_lm(a):
         for kind in a.variants:
             over = parse_variant(kind)
             warm, anneal, mults = over.pop("_warm"), over.pop("_anneal", 0), over.pop("_lr_mults", None)
+            vskip = over.pop("_vskip", (0, 0))
             cfg = ModelConfig(**{**cfg0.to_dict(), "vocab_size": tok.vocab_size, **over})
             torch.manual_seed(seed)
             model = GPT(cfg)
             secs = fit(model, ds, a, seed, "checkpoints/recall_experiment", dense_steps=warm, anneal=anneal,
-                       lr_mults=mults)
+                       lr_mults=mults, vskip=vskip)
             losses = lm_loss_by_length(model, ds.splits["val"], a.lengths, n_windows=a.windows)
             rows.append({"variant": kind, "seed": seed, "secs": secs, **{f"loss_{n}": v for n, v in losses.items()}})
             cells = " | ".join(f"@{n} {v:.3f}" for n, v in losses.items())

@@ -50,6 +50,8 @@ def main():
     ap.add_argument("--mla-q-rank", type=int, default=0, help="low-rank query compression under MLA, e.g. 64 (0 = off)")
     ap.add_argument("--mla-split-kv", action="store_true", help="MLA: separate latents for keys and values (2x cache)")
     ap.add_argument("--mla-nope-gate", action="store_true", help="MLA: learned per-head scale (init 0) on the content logits")
+    ap.add_argument("--mla-v-skip", type=int, nargs=2, default=None, metavar=("HOLD", "DECAY"),
+                    help="MLA: value skip from x, alpha = 1 for HOLD steps then linear to 0 over DECAY (training scaffold)")
     ap.add_argument("--mla-up-std", type=float, default=0.0, help="MLA: init std of W_uk / W_uv (0 = 0.02)")
     ap.add_argument("--rope-scaling", default="", choices=["", "linear", "ntk", "yarn"],
                     help="RoPE scaling for longer context (see docs/advanced/rope-scaling.md)")
@@ -94,6 +96,7 @@ def main():
     cfg.sliding_window, cfg.global_every = a.sliding_window, a.global_every
     cfg.mla_kv_rank, cfg.mla_rope_dim, cfg.mla_q_rank = a.mla_kv_rank, a.mla_rope_dim, a.mla_q_rank
     cfg.mla_split_kv, cfg.mla_up_std, cfg.mla_nope_gate = a.mla_split_kv, a.mla_up_std, a.mla_nope_gate
+    cfg.mla_v_skip = a.mla_v_skip is not None
     cfg.rope_scaling, cfg.rope_factor, cfg.rope_original_context = a.rope_scaling, a.rope_factor, a.rope_original_context
     cfg.grad_checkpoint, cfg.checkpoint_every = a.grad_checkpoint, a.checkpoint_every
     cfg.mtp_depth, cfg.mtp_weight = a.mtp_depth, a.mtp_weight
@@ -110,7 +113,8 @@ def main():
     tc = TrainConfig(max_steps=a.steps, batch_size=a.batch_size, lr=a.lr, compile=a.compile, optimizer=a.optimizer,
                      schedule=a.schedule, decay_frac=a.decay_frac, decay_shape=a.decay_shape, min_lr_ratio=a.min_lr_ratio,
                      eval_every=max(50, a.steps // 10), warmup_steps=min(100, a.steps // 10), out_dir=a.out_dir,
-                     dsa_dense_steps=a.dsa_dense_steps)
+                     dsa_dense_steps=a.dsa_dense_steps,
+                     mla_v_skip_hold=(a.mla_v_skip or (0, 0))[0], mla_v_skip_decay=(a.mla_v_skip or (0, 0))[1])
     model = train(model, ds, tc, device=env.device if env.enabled else None)
     if env.enabled:
         cleanup_distributed()

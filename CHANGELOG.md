@@ -3,6 +3,31 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-29 — Why plain MLA does not learn MQAR, part 2b-iii-b-1: an annealed value skip — MLA with the latent in K and V learns MQAR on 4 / 10 seeds
+- `llm/mla.py`: `ModelConfig(mla_v_skip=True)` — a training scaffold: every MLA layer adds a direct value path from
+  its input, `v_h = W_uv[h] c_kv + alpha · W_vx[h] x`, with `alpha` a saved buffer starting at 1; `v_skip_at(step,
+  hold, decay)` (1 for `hold` steps, then linear to 0) and `set_v_skip(model, alpha)`. At alpha = 0 the layer is
+  bit-identical to plain MLA (only `c_kv` / `k_rope` cached; absorption, merged weights, DSA gathering unchanged);
+  while alpha > 0 cached decoding, the absorbed path and `merge_weights` refuse. `W_vx` is built after everything
+  else in `GPT.__init__`, so the trunk starts from the same weights. Off by default: existing models, checkpoints
+  and tests unchanged
+- `llm/trainer.py`: `TrainConfig(mla_v_skip_hold=H, mla_v_skip_decay=D)` sets alpha every step (error without
+  `mla_v_skip`); `scripts/recall_experiment.py`: MLA modifier `-vskip<H>d<D>` (e.g. `mla32r32-nopegate-vskip1000d1000`);
+  `scripts/train.py --mla-v-skip HOLD DECAY`
+- `tests/test_54_mla_value_skip.py` (7 tests: defaults unchanged + no-op on GQA, same trunk init / same cache width /
+  alpha = 0 is exactly plain MLA, the skip by hand + linear in alpha, cached / absorbed / merged paths refuse the
+  skip and work after the anneal incl. query compression / split latents / DSA, schedule values + gradients, the
+  trainer anneals alpha and saves it in the checkpoint, variant modifier + train flag); full suite: 443 passed, 10 skipped (`tokenizers` /
+  `transformers` not installed in this run)
+- Measured (MQAR length 64, 8 pairs, 4 layers d_model 64, 3,000 steps, lr 1e-3; learns = recall ≥ .9, as plain MLA
+  after the anneal): `mla32r32-nopegate-vskip1000d1000` **4 / 10** (seeds 0 1 4 5: .999 .997 .999 .999; the head
+  forms at step 750–1,000 and all four keep it through the anneal, ≥ .965 at step 2,000) — the first MLA runs with
+  the latent in K and V to learn MQAR (plain `mla32r32` 0 / 10: p = .087, not significant; GQA 10 / 10: p = .011).
+  The six failing seeds never form a previous-token head (max mass ≤ .22). The skip alone (content logits on): no
+  head by step 1,250 / 750 on seeds 0 / 3 (stopped). Tiny Shakespeare nano, 300 steps, seed 0: `mla32r32` 3.066,
+  `mla32r32-nopegate-vskip100d100` 3.209 — no help at this scale. Backlog: part 2b-iii-b split; DSA-on-MLA rerun now
+  uses the scaffold. Doc: `docs/advanced/mla-value-skip.md`
+
 ## 2026-12-28 — Why plain MLA does not learn MQAR, part 2b-iii-a: a zero-initialised gate on the content logits does not help — the values through the latent are the blocker
 - `llm/mla.py`: `ModelConfig(mla_nope_gate=True)` — a learned per-head scalar `nope_gate` on the content (no-RoPE)
   logits, initialised at 0, so each MLA head starts as rotary-key-only attention (`MLAttention.gate_nope` scales

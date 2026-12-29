@@ -75,7 +75,20 @@ position-free content logits are blended in only as fast as training finds them 
 g_h scales q_nope_h it is exact on every path (naive, absorbed, merged — where it is folded into
 W_qlat — and the DSA indexer's KL target). It adds H parameters per layer and nothing to the cache.
 
-Opt-in: ModelConfig(mla_kv_rank=d_c, mla_rope_dim=d_r, mla_q_rank=d_q, mla_split_kv, mla_up_std, mla_nope_gate). mla_kv_rank = 0 (default)
+Annealed value skip (a training scaffold, docs/advanced/mla-value-skip.md). On MQAR, values read
+through the latent never let the induction head form, while values from x do. With mla_v_skip=True
+every MLA layer adds a direct value path from its input, scaled by a buffer alpha:
+
+    v_h = W_uv[h] · c_kv  +  alpha · W_vx[h] · x
+
+alpha starts at 1 and the trainer anneals it to 0 (TrainConfig.mla_v_skip_hold / _decay, `v_skip_at`,
+`set_v_skip`). At alpha = 0 the layer is exactly plain MLA again — only c_kv and k_rope are cached,
+and absorption / merged weights / DSA gathering are unchanged. While alpha > 0 the skip needs the
+values of x for every key, which the latent cache does not hold, so cached decoding, the absorbed
+path and merge_weights refuse it (the skip is for training only). W_vx is built after the trunk is
+initialised, so the trunk starts from the same weights as plain MLA.
+
+Opt-in: ModelConfig(mla_kv_rank=d_c, mla_rope_dim=d_r, mla_q_rank=d_q, mla_split_kv, mla_up_std, mla_nope_gate, mla_v_skip). mla_kv_rank = 0 (default)
 keeps the GQA attention of Chapter 2. Works with the KV cache, sliding windows and attention soft-capping.
 """
 from __future__ import annotations
@@ -143,6 +156,20 @@ class MLAttention(nn.Module):
             self.register_buffer(name, None, persistent=False)
         # DeepSeek Sparse Attention: a lightning indexer, attached by GPT after the trunk is initialised
         self.indexer = None
+        # annealed value skip: W_vx is attached by GPT after the trunk is initialised (None = off)
+        self.w_vx = None
+        if cfg.mla_v_skip:
+            self.register_buffer("v_skip", torch.ones(()))
+
+    @property
+    def v_skip_on(self) -> bool:
+        """True while the value skip still contributes (alpha > 0)."""
+        return self.w_vx is not None and float(self.v_skip) != 0.0
+
+    def _check_no_skip(self, what: str):
+        if self.v_skip_on:
+            raise RuntimeError(f"{what} needs plain MLA values: anneal the value skip to 0 first "
+                               f"(alpha = {float(self.v_skip):.3g}; set_v_skip(model, 0.0))")
 
     @property
     def q_proj(self) -> nn.Module:
@@ -182,6 +209,7 @@ class MLAttention(nn.Module):
         for name, mod in (("q_proj", self.q_proj), ("w_ukv", self.w_ukv), ("wo", self.wo)):
             if not isinstance(mod, nn.Linear):
                 raise TypeError(f"{name} is a {type(mod).__name__}; merge LoRA / dequantize before merging MLA weights")
+        self._check_no_skip("merge_weights")
         H, hd, dr, dc = self.H, self.hd, self.dr, self.dc
         wq = self.q_proj.weight.view(H, hd + dr, -1)
         w_qnope, w_qrope = wq[:, :hd], wq[:, hd:]                    # (H, hd, d_in), (H, dr, d_in)
@@ -217,6 +245,8 @@ class MLAttention(nn.Module):
             c_kv, k_rope, pad_mask = self._select(x, qin, c_kv, k_rope, cos, sin, cache, pad_mask)
         if absorb is None:      # default: absorbed weights for generation, naive path for training
             absorb = cache is not None and not self.training
+        if self.v_skip_on and (cache is not None or absorb):   # the skip reads x of every key
+            self._check_no_skip("cached decoding / the absorbed path")
         if absorb and self.merged:   # fastest path: two fused matmuls, no per-head einsums
             q_lat = F.linear(qin, self.w_qlat).view(B, T, self.H, self.dc).transpose(1, 2)
             q_rope = F.linear(qin, self.w_qrope).view(B, T, self.H, self.dr).transpose(1, 2)
@@ -227,6 +257,9 @@ class MLAttention(nn.Module):
         q_nope, q_rope = self.gate_nope(q_nope), apply_rope(q_rope, cos, sin)
         if absorb:
             y = self._absorbed(q_nope, q_rope, c_kv, k_rope, pad_mask)
+        elif self.v_skip_on:    # training scaffold: values + alpha · W_vx x (docstring above)
+            v_extra = (self.v_skip * self.w_vx(x)).view(B, T, self.H, self.hd).transpose(1, 2)
+            y = self._naive(q_nope, q_rope, c_kv, k_rope, cache, pad_mask, v_extra=v_extra)
         else:
             y = self._naive(q_nope, q_rope, c_kv, k_rope, cache, pad_mask)
         return self.wo(y.transpose(1, 2).contiguous().view(B, T, -1))
@@ -282,14 +315,18 @@ class MLAttention(nn.Module):
             return gather(c_kv), gather(k_rope), ok[:, None, None, :]
         return c_kv, k_rope, sel[:, None]
 
-    def _naive(self, q_nope, q_rope, c_kv, k_rope, cache, pad_mask=None):
-        """Up-project the latents into full per-head keys/values, then ordinary attention."""
+    def _naive(self, q_nope, q_rope, c_kv, k_rope, cache, pad_mask=None, v_extra=None):
+        """Up-project the latents into full per-head keys/values, then ordinary attention.
+
+        v_extra (B, H, S, head_dim), if given, is added to the values (the annealed value skip)."""
         B, _, T, _ = q_nope.shape
         S = c_kv.shape[2]
         c = c_kv.squeeze(1)
         kv = F.linear(c, self._ukv_weight()) if self.split else self.w_ukv(c)
         kv = kv.view(B, S, self.H, 2 * self.hd).transpose(1, 2)
         k_nope, v = kv.split([self.hd, self.hd], dim=-1)
+        if v_extra is not None:
+            v = v + v_extra
         q = torch.cat([q_nope, q_rope], dim=-1)
         k = torch.cat([k_nope, k_rope.expand(-1, self.H, -1, -1)], dim=-1)
         drop = self.dropout if self.training else 0.0
@@ -319,3 +356,22 @@ class MLAttention(nn.Module):
         scores = scores.masked_fill(~allowed, float("-inf"))
         att = F.softmax(scores.float(), dim=-1).type_as(q_lat)      # (B, H, T, S)
         return att @ c_kv                                            # weighted sum of latents
+
+
+def v_skip_at(step: int, hold: int, decay: int) -> float:
+    """Value-skip schedule: alpha = 1 for the first `hold` steps, then linear down to 0 over `decay` steps."""
+    if step < hold:
+        return 1.0
+    if decay <= 0:
+        return 0.0
+    return max(0.0, 1.0 - (step - hold) / decay)
+
+
+def set_v_skip(model, alpha: float) -> int:
+    """Set alpha of every MLA layer that has a value skip; returns how many layers were set."""
+    n = 0
+    for m in model.modules():
+        if isinstance(m, MLAttention) and m.w_vx is not None:
+            m.v_skip.fill_(alpha)
+            n += 1
+    return n
