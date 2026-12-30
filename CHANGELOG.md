@@ -3,6 +3,32 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-30 — Why plain MLA does not learn MQAR, part 2b-iii-b-2a: where the values come from — a never-annealed skip still fails the failing seeds
+- `llm/value_probe.py` (new): `value_parts` splits a layer's values into the latent part `W_uv c` and the skip
+  `alpha · W_vx x` (GQA: `W_v x`); `value_path_norms` gives per layer the RMS of both and the skip's energy share on
+  fixed MQAR sequences (forward pre-hooks, no model change); `value_grad_norms` / `mean_value_grad_norms` the loss
+  gradient on the value weights (`wv`, `W_uv` rows of `w_ukv`, `w_vx`), raw and relative to the weight, via
+  `torch.autograd.grad` (nothing accumulated, dataset streams untouched)
+- `llm/recall.py`: `ProbeLogger(value_norms=True)` logs `skip_share` per layer; `scripts/recall_experiment.py
+  --value-norms`; `scripts/value_path_probe.py` (new) prints the numbers at init for any variant, optionally with a
+  `scripts/mla_recall_ablation.py` patch (`mla32r32@nonope+vx`, undone afterwards). Off by default, nothing in the
+  models changes: existing runs, checkpoints and tests unchanged
+- `tests/test_55_value_paths.py` (7 tests: the two parts rebuild the layer output by hand + GQA / no-skip cases,
+  share 0 without a skip / falls with alpha / 1 with `W_uv` zeroed / leaves mode and RNG alone, gradients equal
+  `backward()` on GQA / skip / split latents without touching `.grad`, reproducible batch mean, the logger does not
+  change training, the script incl. an ablation and its undo); full suite: 450 passed, 10 skipped (`tokenizers` /
+  `transformers` not installed in this run)
+- Measured (MQAR yardstick: length 64, 8 pairs, 4 layers d_model 64, 3,000 steps, lr 1e-3): the skip never annealed
+  (`mla32r32-nopegate-vskip10000d0`) on the failing seeds 2 / 3: **.197 / .200, 0 / 2** — no previous-token head
+  (max prev mass .16 / .20), where `nonope+vx` learns both; the anneal is not what loses them. Skip share: .67 at
+  init on every seed; on learning seed 0 layer 1 drops .86 → .67 → .47 at steps 750–1,250 while alpha is still ≈ 1, as
+  the head forms (prev .20 → .72); on failing seed 2 it only grows (to .89 in layer 0). Value-weight gradient at init
+  (relative, mean of 10 seeds): GQA .15, `mla32r32` .10, `nonope` .10 (identical), `nonope+vx` .10 (learns 4 / 5),
+  scaffold `W_uv` .11 — the push at step 0 does not explain who learns; within the scaffold learners vs failures
+  rank-sum p = .057 one-sided (a hint at most). Scaffold reruns reproduce part 2b-iii-b-1 (seed 0 .999, seed 2 .218).
+  No Tiny Shakespeare run: probes only, no model change. Backlog: part 2b-iii-b-2 split into 2a (this), 2b (zero-init
+  `W_uv` in the scaffold), 2c (own down-projection for `k_rope`, shorter holds). Doc: `docs/advanced/mla-value-paths.md`
+
 ## 2026-12-29 — Why plain MLA does not learn MQAR, part 2b-iii-b-1: an annealed value skip — MLA with the latent in K and V learns MQAR on 4 / 10 seeds
 - `llm/mla.py`: `ModelConfig(mla_v_skip=True)` — a training scaffold: every MLA layer adds a direct value path from
   its input, `v_h = W_uv[h] c_kv + alpha · W_vx[h] x`, with `alpha` a saved buffer starting at 1; `v_skip_at(step,

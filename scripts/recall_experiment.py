@@ -33,7 +33,9 @@ With --probe, DSA variants also report per layer whether the indexer picks the a
 With --probe-every N, every variant logs the probes during training every N steps (llm/recall.py ProbeLogger:
 accuracy, dense attention mass on the answer per layer, and for DSA what the indexer picks), and --json
 also gets the trajectories ("history"; docs/advanced/dsa-training-dynamics.md). Add --prev-token to also log the
-best head's mass on the previous token per layer (the first half of an induction head; docs/advanced/mla-recall.md).
+best head's mass on the previous token per layer (the first half of an induction head; docs/advanced/mla-recall.md),
+and --value-norms to log how much of each layer's values comes from the value skip ("skip_share",
+docs/advanced/mla-value-paths.md).
 With more than one --seeds value, mqar also prints how many seeds each variant learns on (recall >= .9, with a
 Wilson 95 % interval); --data-seed / --init-seed pin the batch order or the initialisation while the other one
 varies, and --warmup sets the lr warm-up (docs/advanced/mqar-reliability.md). From the second variant on, the
@@ -186,7 +188,8 @@ def run_mqar(a):
             model = GPT(cfg)
             logger = None
             if a.probe_every:
-                logger = ProbeLogger(a.seq_len, a.pairs, every=a.probe_every, prev_token=a.prev_token, **task,
+                logger = ProbeLogger(a.seq_len, a.pairs, every=a.probe_every, prev_token=a.prev_token,
+                                     value_norms=getattr(a, "value_norms", False), **task,
                                      log=lambda s, k=kind: print(f"    {k} {s}", flush=True))
             secs = fit(model, ds, a, seed, "checkpoints/recall_experiment", dense_steps=warm, anneal=anneal,
                        on_step=logger, lr_mults=mults, vskip=vskip)
@@ -274,6 +277,8 @@ def main():
     ap.add_argument("--probe", action="store_true", help="DSA variants: does the indexer pick each query's answer (per layer)")
     ap.add_argument("--probe-every", type=int, default=0, help="log the MQAR probes during training every N steps (0 = off)")
     ap.add_argument("--prev-token", action="store_true", help="with --probe-every: also log the previous-token mass per layer")
+    ap.add_argument("--value-norms", action="store_true",
+                    help="with --probe-every: also log the value skip's energy share per layer (llm/value_probe.py)")
     # both: mqar = multiples of --seq-len, lm = absolute lengths
     ap.add_argument("--lengths", type=int, nargs="+", default=None, help="default: 1 2 4 8 (mqar) / 128 256 512 (lm)")
     # lm
