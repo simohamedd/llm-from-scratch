@@ -47,6 +47,9 @@ def value_parts(attn, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | Non
     c_kv, _ = attn.latent(x)
     w_uv = attn._ukv_weight().view(attn.H, 2 * attn.hd, attn.dc)[:, attn.hd:]   # (H, head_dim, d_c)
     main = torch.einsum("btc,hdc->bhtd", c_kv.squeeze(1), w_uv)
+    scale = attn.latent_v_scale()            # mla_uv_ramp: (1 - alpha) while the skip is on
+    if scale is not None:
+        main = main * scale
     skip = None
     if attn.v_skip_on:
         skip = (attn.v_skip * attn.w_vx(x)).view(B, T, attn.H, attn.hd).transpose(1, 2)

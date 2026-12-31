@@ -94,10 +94,12 @@ def parse_variant(kind: str) -> dict:
     docs/advanced/mla-vs-gqa-seeds.md); '-nopegate' scales the content logits by a learned per-head scalar
     initialised at 0 (docs/advanced/mla-nope-gate.md); '-vskip<H>d<D>' adds a value skip from x that is held at 1
     for H steps and annealed linearly to 0 over D more ("_vskip" = (H, D), docs/advanced/mla-value-skip.md);
+    '-uvzero' initialises W_uv (the latent's value up-projection) at 0 and '-uvramp' scales the latent values by
+    (1 - alpha) of the value skip (docs/advanced/mla-uv-zero.md);
     'mla32-<variant>' puts any
     attention variant on MLA, e.g. 'mla32-dsa16-explore16-anneal1000' (DSA on MLA, docs/advanced/dsa-mla.md).
     """
-    m = re.fullmatch(r"mla(\d+)(?:r(\d+))?((?:-(?:split|upinit|nopegate|latentlr\d+(?:\.\d+)?|vskip\d+d\d+))*)(?:-(.+))?", kind)
+    m = re.fullmatch(r"mla(\d+)(?:r(\d+))?((?:-(?:split|upinit|nopegate|latentlr\d+(?:\.\d+)?|vskip\d+d\d+|uvzero|uvramp))*)(?:-(.+))?", kind)
     if m:
         d_c, mods = int(m.group(1)), m.group(3).split("-")[1:]
         if len({re.sub(r"[\d.d]+$", "", x) for x in mods}) < len(mods):
@@ -109,6 +111,12 @@ def parse_variant(kind: str) -> dict:
             over["mla_up_std"] = d_c ** -0.5
         if "nopegate" in mods:
             over["mla_nope_gate"] = True
+        if "uvzero" in mods:
+            over["mla_uv_init"] = "zero"
+        if "uvramp" in mods:
+            if not any(x.startswith("vskip") for x in mods):
+                raise argparse.ArgumentTypeError(f"'-uvramp' needs a '-vskip<H>d<D>' modifier in {kind!r}")
+            over["mla_uv_ramp"] = True
         for x in mods:
             if x.startswith("latentlr"):
                 mult = float(x[len("latentlr"):])

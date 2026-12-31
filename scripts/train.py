@@ -52,6 +52,9 @@ def main():
     ap.add_argument("--mla-nope-gate", action="store_true", help="MLA: learned per-head scale (init 0) on the content logits")
     ap.add_argument("--mla-v-skip", type=int, nargs=2, default=None, metavar=("HOLD", "DECAY"),
                     help="MLA: value skip from x, alpha = 1 for HOLD steps then linear to 0 over DECAY (training scaffold)")
+    ap.add_argument("--mla-uv-zero", action="store_true", help="MLA: initialise W_uv (latent -> values) at 0")
+    ap.add_argument("--mla-uv-ramp", action="store_true",
+                    help="MLA with --mla-v-skip: latent values scaled by (1 - alpha), handed in as the skip anneals")
     ap.add_argument("--mla-up-std", type=float, default=0.0, help="MLA: init std of W_uk / W_uv (0 = 0.02)")
     ap.add_argument("--rope-scaling", default="", choices=["", "linear", "ntk", "yarn"],
                     help="RoPE scaling for longer context (see docs/advanced/rope-scaling.md)")
@@ -97,6 +100,7 @@ def main():
     cfg.mla_kv_rank, cfg.mla_rope_dim, cfg.mla_q_rank = a.mla_kv_rank, a.mla_rope_dim, a.mla_q_rank
     cfg.mla_split_kv, cfg.mla_up_std, cfg.mla_nope_gate = a.mla_split_kv, a.mla_up_std, a.mla_nope_gate
     cfg.mla_v_skip = a.mla_v_skip is not None
+    cfg.mla_uv_init, cfg.mla_uv_ramp = ("zero" if a.mla_uv_zero else ""), a.mla_uv_ramp
     cfg.rope_scaling, cfg.rope_factor, cfg.rope_original_context = a.rope_scaling, a.rope_factor, a.rope_original_context
     cfg.grad_checkpoint, cfg.checkpoint_every = a.grad_checkpoint, a.checkpoint_every
     cfg.mtp_depth, cfg.mtp_weight = a.mtp_depth, a.mtp_weight

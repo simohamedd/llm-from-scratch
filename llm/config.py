@@ -38,6 +38,8 @@ class ModelConfig:
     mla_up_std: float = 0.0     # init std of the up-projection W_uk / W_uv; 0 = the usual 0.02 (docs/advanced/mla-split-kv.md)
     mla_nope_gate: bool = False # learned per-head scale on the content (no-RoPE) logits, initialised at 0 (docs/advanced/mla-nope-gate.md)
     mla_v_skip: bool = False    # training scaffold: values + alpha · W_vx x, alpha annealed to 0 (docs/advanced/mla-value-skip.md)
+    mla_uv_init: str = ""       # "zero": W_uv (value rows of the up-projection) starts at 0 (docs/advanced/mla-uv-zero.md)
+    mla_uv_ramp: bool = False   # with mla_v_skip: latent values scaled by (1 - alpha), handed in as the skip goes (same doc)
     # RoPE scaling for longer context ("" = off). See llm/rope_scaling.py
     rope_scaling: str = ""      # "linear" (Position Interpolation), "ntk" (NTK-aware) or "yarn"
     rope_factor: float = 1.0    # new length / original length, e.g. 4 (Qwen2.5 YaRN: 4, DeepSeek-V3: 40)

@@ -247,6 +247,12 @@ class GPT(nn.Module):
             for name, p in self.named_parameters():
                 if name.endswith("attn.w_ukv.weight"):
                     nn.init.normal_(p, mean=0.0, std=cfg.mla_up_std)
+        if cfg.mla_kv_rank > 0 and cfg.mla_uv_init == "zero":   # MLA: values start without W_uv c (llm/mla.py)
+            with torch.no_grad():   # no RNG used: every other weight starts exactly as without it
+                for b in self.blocks:
+                    if hasattr(b.attn, "w_ukv"):
+                        at = b.attn
+                        at.w_ukv.weight.view(at.H, 2 * at.hd, at.dc)[:, at.hd:].zero_()
         # multi-token prediction heads, built *after* the trunk is initialised so the trunk's
         # initial weights are identical with and without MTP (a fair comparison)
         self.mtp = None

@@ -88,7 +88,19 @@ values of x for every key, which the latent cache does not hold, so cached decod
 path and merge_weights refuse it (the skip is for training only). W_vx is built after the trunk is
 initialised, so the trunk starts from the same weights as plain MLA.
 
-Opt-in: ModelConfig(mla_kv_rank=d_c, mla_rope_dim=d_r, mla_q_rank=d_q, mla_split_kv, mla_up_std, mla_nope_gate, mla_v_skip). mla_kv_rank = 0 (default)
+Where the latent values start (a diagnostic, docs/advanced/mla-uv-zero.md). Two opt-in ways to keep
+W_uv · c_kv out of the scaffold's values at the start, so they begin as pure skip:
+
+    mla_uv_init="zero"   W_uv (the value rows of w_ukv) initialised at 0; it still gets a gradient
+                         (dL/dv · c_kvᵀ) from step 1 and grows as training finds it useful
+    mla_uv_ramp=True     v_h = (1 - alpha) · W_uv[h] · c_kv + alpha · W_vx[h] · x  — the latent values
+                         are handed in exactly as the skip is annealed out (needs mla_v_skip)
+
+Both leave the cache and every inference path unchanged: zeroing is only an init, and the ramp is
+1 once alpha reaches 0, where the layer is plain MLA.
+
+Opt-in: ModelConfig(mla_kv_rank=d_c, mla_rope_dim=d_r, mla_q_rank=d_q, mla_split_kv, mla_up_std, mla_nope_gate, mla_v_skip,
+mla_uv_init, mla_uv_ramp). mla_kv_rank = 0 (default)
 keeps the GQA attention of Chapter 2. Works with the KV cache, sliding windows and attention soft-capping.
 """
 from __future__ import annotations
@@ -160,11 +172,20 @@ class MLAttention(nn.Module):
         self.w_vx = None
         if cfg.mla_v_skip:
             self.register_buffer("v_skip", torch.ones(()))
+        if cfg.mla_uv_ramp and not cfg.mla_v_skip:
+            raise ValueError("mla_uv_ramp scales the latent values by (1 - alpha): it needs mla_v_skip=True")
+        if cfg.mla_uv_init not in ("", "zero"):
+            raise ValueError(f"mla_uv_init must be '' or 'zero' (got {cfg.mla_uv_init!r})")
+        self.uv_ramp = cfg.mla_uv_ramp
 
     @property
     def v_skip_on(self) -> bool:
         """True while the value skip still contributes (alpha > 0)."""
         return self.w_vx is not None and float(self.v_skip) != 0.0
+
+    def latent_v_scale(self) -> torch.Tensor | None:
+        """Factor on the latent values W_uv c: (1 - alpha) under mla_uv_ramp while the skip is on, else None (= 1)."""
+        return (1.0 - self.v_skip) if self.uv_ramp and self.v_skip_on else None
 
     def _check_no_skip(self, what: str):
         if self.v_skip_on:
@@ -259,7 +280,8 @@ class MLAttention(nn.Module):
             y = self._absorbed(q_nope, q_rope, c_kv, k_rope, pad_mask)
         elif self.v_skip_on:    # training scaffold: values + alpha · W_vx x (docstring above)
             v_extra = (self.v_skip * self.w_vx(x)).view(B, T, self.H, self.hd).transpose(1, 2)
-            y = self._naive(q_nope, q_rope, c_kv, k_rope, cache, pad_mask, v_extra=v_extra)
+            y = self._naive(q_nope, q_rope, c_kv, k_rope, cache, pad_mask, v_extra=v_extra,
+                            v_scale=self.latent_v_scale())
         else:
             y = self._naive(q_nope, q_rope, c_kv, k_rope, cache, pad_mask)
         return self.wo(y.transpose(1, 2).contiguous().view(B, T, -1))
@@ -315,16 +337,19 @@ class MLAttention(nn.Module):
             return gather(c_kv), gather(k_rope), ok[:, None, None, :]
         return c_kv, k_rope, sel[:, None]
 
-    def _naive(self, q_nope, q_rope, c_kv, k_rope, cache, pad_mask=None, v_extra=None):
+    def _naive(self, q_nope, q_rope, c_kv, k_rope, cache, pad_mask=None, v_extra=None, v_scale=None):
         """Up-project the latents into full per-head keys/values, then ordinary attention.
 
-        v_extra (B, H, S, head_dim), if given, is added to the values (the annealed value skip)."""
+        v_extra (B, H, S, head_dim), if given, is added to the values (the annealed value skip);
+        v_scale, if given, multiplies the latent values first (mla_uv_ramp: 1 - alpha)."""
         B, _, T, _ = q_nope.shape
         S = c_kv.shape[2]
         c = c_kv.squeeze(1)
         kv = F.linear(c, self._ukv_weight()) if self.split else self.w_ukv(c)
         kv = kv.view(B, S, self.H, 2 * self.hd).transpose(1, 2)
         k_nope, v = kv.split([self.hd, self.hd], dim=-1)
+        if v_scale is not None:
+            v = v * v_scale.to(v.dtype)
         if v_extra is not None:
             v = v + v_extra
         q = torch.cat([q_nope, q_rope], dim=-1)

@@ -3,6 +3,31 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2026-12-31 — Why plain MLA does not learn MQAR, part 2b-iii-b-2b: values that start as pure skip — `W_uv c` is not the blocker
+- `llm/mla.py` / `llm/model.py`: `ModelConfig(mla_uv_init="zero")` initialises the value rows of `w_ukv` (W_uv) at 0
+  (in `GPT.__init__`, no RNG used, so every other weight — the key rows included — starts bit-identical);
+  `ModelConfig(mla_uv_ramp=True)` (needs `mla_v_skip`) scales the latent values by `1 - alpha`
+  (`MLAttention.latent_v_scale`), so they are handed in exactly as the skip is annealed out. At alpha = 0 the layer is
+  plain MLA bit for bit; nothing new is cached or saved. `llm/value_probe.py`: `value_parts` follows the ramp.
+  Off by default: existing models, checkpoints and tests unchanged
+- `scripts/recall_experiment.py`: MLA modifiers `-uvzero` / `-uvramp` (`-uvramp` without `-vskip<H>d<D>` is an error);
+  `scripts/train.py --mla-uv-zero --mla-uv-ramp`
+- `tests/test_56_mla_uv_zero.py` (5 tests: defaults + validation + GQA no-op, the zero init touches only the value
+  rows incl. split latents and still gets a gradient / share 1.0, the ramp scales the latent part by 1 − alpha, is
+  linear and is exactly plain MLA at 0 with cache / merged decoding working, the trainer runs both with no new state
+  keys, modifiers + train flags); full suite: 455 passed, 10 skipped (`tokenizers` / `transformers` not installed in
+  this run)
+- Measured (MQAR yardstick: length 64, 8 pairs, 4 layers d_model 64, 3,000 steps, lr 1e-3, `-nopegate`): failing seeds
+  2 / 3 — `vskip1000d1000-uvzero` **.213 / .181**, `vskip1000d1000-uvramp` **.218 / .190**, never annealed
+  `vskip10000d0-uvramp` (values exactly `W_vx x` for 3,000 steps) **.231 / .198**: 0 / 2 for each, no previous-token
+  head (max prev mass .16–.21), where `nonope+vx` learns both — so `W_uv c` in the values is not what stops the head;
+  what is left is on the key side (gated content logits, `k_rope` sharing `w_dkv`) or the value-matrix init draw.
+  Learning seed 0: 1.000 with both, the head forming with pure-skip values (step 500 with `-uvramp`, 750 with
+  `-uvzero`, vs 1,000 for the scaffold). Tiny Shakespeare nano, 300 steps, seed 0, loss @128: `mla32r32` 3.066,
+  `-nopegate-vskip100d100` 3.209, `+uvzero` 3.117, `+uvramp` 3.080 — the ramp removes most of the scaffold's cost,
+  nothing beats plain MLA (one seed). Backlog: new part 2c (frozen gate / copied value init on pure-skip values), old
+  2c → 2d. Doc: `docs/advanced/mla-uv-zero.md`
+
 ## 2026-12-30 — Why plain MLA does not learn MQAR, part 2b-iii-b-2a: where the values come from — a never-annealed skip still fails the failing seeds
 - `llm/value_probe.py` (new): `value_parts` splits a layer's values into the latent part `W_uv c` and the skip
   `alpha · W_vx x` (GQA: `W_v x`); `value_path_norms` gives per layer the RMS of both and the skip's energy share on
