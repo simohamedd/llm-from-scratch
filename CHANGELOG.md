@@ -3,6 +3,31 @@
 One entry per daily improvement (newest first). Work lands on `develop`; merge `develop` → `main`
 when you're happy with it.
 
+## 2027-01-01 — Why plain MLA does not learn MQAR, part 2b-iii-b-2c: keys vs the init draw — the failing seeds are one unlucky draw
+- `llm/mla.py` / `llm/config.py`: `ModelConfig(mla_nope_gate_frozen=True)` (needs `mla_nope_gate`) keeps the content
+  gate a buffer fixed at 0 — no content logits, same state-dict key, not seen by the optimizer, folds into the merged
+  weights. Off by default: existing models, checkpoints and tests unchanged
+- `scripts/mla_recall_ablation.py`: `ablation_init(cfg, seed)` builds the `nonope+vx` ablation at a seed and returns
+  its weights (global RNG and `MLAttention` left as they were); `load_ablation_init(model, state, part)` copies them
+  into a value-skip scaffold (`wv_x` → `W_vx`; `part` = `"all"`, `"vx"` or `"trunk"`)
+- `scripts/recall_experiment.py`: MLA modifiers `-gatefreeze` (needs `-nopegate`), `-abinit` / `-abinitvx` /
+  `-abinittrunk` (need `-vskip<H>d<D>`), `build_model`; `scripts/train.py --mla-nope-gate-frozen`
+- `tests/test_57_mla_key_side.py` (5 tests: defaults + validation + GQA no-op, the frozen gate never moves while a
+  free one opens and merged / cached decoding still works, the ablation init gives bit-identical logits to the
+  ablation with either gate and `vx` / `trunk` copy exactly their halves, frozen gate + ablation init trains like
+  the ablation (12 steps, 1e-4), modifiers + train flag); full suite: 460 passed, 10 skipped (`tokenizers` /
+  `transformers` not installed in this run)
+- Measured (MQAR yardstick: length 64, 8 pairs, 4 layers d_model 64, 3,000 steps, lr 1e-3, pure-skip values
+  `mla32r32-nopegate-vskip10000d0-uvramp`): failing seeds 2 / 3 with a frozen gate **.222 / .196** (0 / 2, max prev
+  mass .15 / .17); with the ablation's init **1.000 / 1.000** with a trainable gate and with a frozen one (head at
+  step 500, acc ≥ .9 at 750 — the frozen one is the ablation); only the ablation's value matrices (`-abinitvx`)
+  **1.000 / 1.000**, only the rest of its init (`-abinittrunk`) **1.000 / 1.000**. Learning seed 0 with a frozen
+  gate: 1.000 (head at 500). So the keys are not the blocker, and neither are the values: seeds 2 / 3 fail only with
+  the scaffold's own joint draw, and a re-draw of either half rescues them; part 2b-iii-a's per-seed `nonope` vs
+  `nonope+vx` comparison was confounded by the draw (the `vx` patch re-draws most of the trunk). No Tiny Shakespeare
+  run (a diagnostic on MQAR only). Backlog: new part 2d (learn rates over seeds 0–9 instead of two seeds), old 2d →
+  2e. Doc: `docs/advanced/mla-key-side.md`
+
 ## 2026-12-31 — Why plain MLA does not learn MQAR, part 2b-iii-b-2b: values that start as pure skip — `W_uv c` is not the blocker
 - `llm/mla.py` / `llm/model.py`: `ModelConfig(mla_uv_init="zero")` initialises the value rows of `w_ukv` (W_uv) at 0
   (in `GPT.__init__`, no RNG used, so every other weight — the key rows included — starts bit-identical);

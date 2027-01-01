@@ -74,6 +74,8 @@ so the layer starts as pure rotary-key attention (the latent feeds only the valu
 position-free content logits are blended in only as fast as training finds them useful. Because
 g_h scales q_nope_h it is exact on every path (naive, absorbed, merged — where it is folded into
 W_qlat — and the DSA indexer's KL target). It adds H parameters per layer and nothing to the cache.
+mla_nope_gate_frozen=True keeps g_h a buffer fixed at 0 instead (no content logits for the whole run,
+the latent reaches the logits nowhere; a diagnostic, docs/advanced/mla-key-side.md).
 
 Annealed value skip (a training scaffold, docs/advanced/mla-value-skip.md). On MQAR, values read
 through the latent never let the induction head form, while values from x do. With mla_v_skip=True
@@ -99,8 +101,8 @@ W_uv · c_kv out of the scaffold's values at the start, so they begin as pure sk
 Both leave the cache and every inference path unchanged: zeroing is only an init, and the ramp is
 1 once alpha reaches 0, where the layer is plain MLA.
 
-Opt-in: ModelConfig(mla_kv_rank=d_c, mla_rope_dim=d_r, mla_q_rank=d_q, mla_split_kv, mla_up_std, mla_nope_gate, mla_v_skip,
-mla_uv_init, mla_uv_ramp). mla_kv_rank = 0 (default)
+Opt-in: ModelConfig(mla_kv_rank=d_c, mla_rope_dim=d_r, mla_q_rank=d_q, mla_split_kv, mla_up_std, mla_nope_gate, mla_nope_gate_frozen,
+mla_v_skip, mla_uv_init, mla_uv_ramp). mla_kv_rank = 0 (default)
 keeps the GQA attention of Chapter 2. Works with the KV cache, sliding windows and attention soft-capping.
 """
 from __future__ import annotations
@@ -162,7 +164,12 @@ class MLAttention(nn.Module):
         self.window = layer_window(cfg.sliding_window, cfg.global_every, layer_idx)
         self.scale = 1.0 / math.sqrt(self.hd + self.dr)
         # learned per-head scale on the content logits, starting at 0 (None = off, DeepSeek's MLA)
-        self.nope_gate = nn.Parameter(torch.zeros(self.H)) if cfg.mla_nope_gate else None
+        if cfg.mla_nope_gate_frozen and not cfg.mla_nope_gate:
+            raise ValueError("mla_nope_gate_frozen freezes the content gate: it needs mla_nope_gate=True")
+        if cfg.mla_nope_gate_frozen:   # fixed at 0: scores = q_rope · k_rope only (same state_dict key)
+            self.register_buffer("nope_gate", torch.zeros(self.H))
+        else:
+            self.nope_gate = nn.Parameter(torch.zeros(self.H)) if cfg.mla_nope_gate else None
         # precomputed absorbed weights for decoding (None until merge_weights() is called)
         for name in ("w_qlat", "w_qrope", "w_ov"):
             self.register_buffer(name, None, persistent=False)

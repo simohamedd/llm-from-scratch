@@ -37,6 +37,7 @@ class ModelConfig:
     mla_split_kv: bool = False  # separate latents for keys and values (2 · mla_kv_rank cached); DeepSeek shares one
     mla_up_std: float = 0.0     # init std of the up-projection W_uk / W_uv; 0 = the usual 0.02 (docs/advanced/mla-split-kv.md)
     mla_nope_gate: bool = False # learned per-head scale on the content (no-RoPE) logits, initialised at 0 (docs/advanced/mla-nope-gate.md)
+    mla_nope_gate_frozen: bool = False  # with mla_nope_gate: the gate is a buffer fixed at 0 (no content logits; docs/advanced/mla-key-side.md)
     mla_v_skip: bool = False    # training scaffold: values + alpha · W_vx x, alpha annealed to 0 (docs/advanced/mla-value-skip.md)
     mla_uv_init: str = ""       # "zero": W_uv (value rows of the up-projection) starts at 0 (docs/advanced/mla-uv-zero.md)
     mla_uv_ramp: bool = False   # with mla_v_skip: latent values scaled by (1 - alpha), handed in as the skip goes (same doc)

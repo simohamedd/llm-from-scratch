@@ -27,7 +27,10 @@ An "mla<D>-" prefix runs a variant on Multi-head Latent Attention with a D-dim l
 "mla32-dsa16-explore16-anneal1000"; docs/advanced/dsa-mla.md), with optional "-split" / "-upinit" MLA
 modifiers right after the latent size ("mla32r32-split-upinit"; docs/advanced/mla-split-kv.md), and
 "-vskip<H>d<D>" (an annealed value skip from x: alpha = 1 for H steps, then linear to 0 over D steps,
-"mla32r32-vskip1000d1000"; docs/advanced/mla-value-skip.md).
+"mla32r32-vskip1000d1000"; docs/advanced/mla-value-skip.md), "-gatefreeze" (with "-nopegate": the content gate fixed
+at 0) and "-abinit" (with a skip: start from the exact initial weights of the "nonope+vx" ablation of
+scripts/mla_recall_ablation.py at the same init seed; "-abinitvx" copies only its value matrices into W_vx,
+"-abinittrunk" everything else; docs/advanced/mla-key-side.md).
 With --probe, DSA variants also report per layer whether the indexer picks the answer of each query
 (llm/recall.py stored_pair_probe).
 With --probe-every N, every variant logs the probes during training every N steps (llm/recall.py ProbeLogger:
@@ -99,7 +102,7 @@ def parse_variant(kind: str) -> dict:
     'mla32-<variant>' puts any
     attention variant on MLA, e.g. 'mla32-dsa16-explore16-anneal1000' (DSA on MLA, docs/advanced/dsa-mla.md).
     """
-    m = re.fullmatch(r"mla(\d+)(?:r(\d+))?((?:-(?:split|upinit|nopegate|latentlr\d+(?:\.\d+)?|vskip\d+d\d+|uvzero|uvramp))*)(?:-(.+))?", kind)
+    m = re.fullmatch(r"mla(\d+)(?:r(\d+))?((?:-(?:split|upinit|nopegate|latentlr\d+(?:\.\d+)?|vskip\d+d\d+|uvzero|uvramp|gatefreeze|abinit(?:vx|trunk)?))*)(?:-(.+))?", kind)
     if m:
         d_c, mods = int(m.group(1)), m.group(3).split("-")[1:]
         if len({re.sub(r"[\d.d]+$", "", x) for x in mods}) < len(mods):
@@ -111,6 +114,17 @@ def parse_variant(kind: str) -> dict:
             over["mla_up_std"] = d_c ** -0.5
         if "nopegate" in mods:
             over["mla_nope_gate"] = True
+        if "gatefreeze" in mods:
+            if "nopegate" not in mods:
+                raise argparse.ArgumentTypeError(f"'-gatefreeze' needs the '-nopegate' modifier in {kind!r}")
+            over["mla_nope_gate_frozen"] = True
+        inits = [x for x in mods if x.startswith("abinit")]
+        if len(inits) > 1:
+            raise argparse.ArgumentTypeError(f"at most one '-abinit*' modifier in {kind!r}")
+        if inits:
+            if not any(x.startswith("vskip") for x in mods):
+                raise argparse.ArgumentTypeError(f"'-{inits[0]}' needs a '-vskip<H>d<D>' modifier in {kind!r}")
+            over["_abinit"] = inits[0][len("abinit"):] or "all"
         if "uvzero" in mods:
             over["mla_uv_init"] = "zero"
         if "uvramp" in mods:
@@ -140,6 +154,19 @@ def parse_variant(kind: str) -> dict:
             over["dsa_kl_target"] = "all"
         return over
     raise argparse.ArgumentTypeError(f"unknown variant {kind!r}")
+
+
+def build_model(cfg, seed: int, abinit: str = ""):
+    """GPT(cfg) built with torch.manual_seed(seed); with abinit ("all" / "vx" / "trunk") those of its weights are
+    replaced by the initial weights of the "nonope+vx" ablation at the same seed (scripts/mla_recall_ablation.py,
+    docs/advanced/mla-key-side.md)."""
+    torch.manual_seed(seed)
+    model = GPT(cfg)
+    if abinit:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from mla_recall_ablation import ablation_init, load_ablation_init
+        load_ablation_init(model, ablation_init(cfg, seed), abinit)
+    return model
 
 
 def fit(model, ds, a, seed, out, dense_steps=0, anneal=0, on_step=None, lr_mults=None, vskip=(0, 0)):
@@ -189,11 +216,10 @@ def run_mqar(a):
             ds = MQARDataset(a.seq_len, a.pairs, seed=data_seed, **task)
             over = parse_variant(kind)
             warm, anneal, mults = over.pop("_warm"), over.pop("_anneal", 0), over.pop("_lr_mults", None)
-            vskip = over.pop("_vskip", (0, 0))
+            vskip, abinit = over.pop("_vskip", (0, 0)), over.pop("_abinit", "")
             cfg = ModelConfig(vocab_size=ds.vocab_size, d_model=a.d_model, n_layers=4, n_heads=a.d_model // 32,
                               n_kv_heads=1, context_length=a.seq_len, **over)
-            torch.manual_seed(init_seed)
-            model = GPT(cfg)
+            model = build_model(cfg, init_seed, abinit)
             logger = None
             if a.probe_every:
                 logger = ProbeLogger(a.seq_len, a.pairs, every=a.probe_every, prev_token=a.prev_token,
@@ -242,10 +268,9 @@ def run_lm(a):
         for kind in a.variants:
             over = parse_variant(kind)
             warm, anneal, mults = over.pop("_warm"), over.pop("_anneal", 0), over.pop("_lr_mults", None)
-            vskip = over.pop("_vskip", (0, 0))
+            vskip, abinit = over.pop("_vskip", (0, 0)), over.pop("_abinit", "")
             cfg = ModelConfig(**{**cfg0.to_dict(), "vocab_size": tok.vocab_size, **over})
-            torch.manual_seed(seed)
-            model = GPT(cfg)
+            model = build_model(cfg, seed, abinit)
             secs = fit(model, ds, a, seed, "checkpoints/recall_experiment", dense_steps=warm, anneal=anneal,
                        lr_mults=mults, vskip=vskip)
             losses = lm_loss_by_length(model, ds.splits["val"], a.lengths, n_windows=a.windows)

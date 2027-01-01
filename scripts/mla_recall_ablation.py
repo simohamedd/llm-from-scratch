@@ -21,6 +21,11 @@ describe the unpatched scores — trust the accuracy, not the probes, for those.
 
 Everything after the ablation name is passed to scripts/recall_experiment.py unchanged. A diagnostic,
 not a feature: the patches live only in this process and nothing in llm/ changes.
+
+`ablation_init(cfg, seed)` builds the patched model at a seed and returns its weights, and `load_ablation_init`
+copies them into a value-skip scaffold (the ablation's `wv_x` -> the scaffold's `W_vx`), so the scaffold starts
+from exactly the ablation's initialisation — or only its value matrices, or only the rest (variant modifiers
+"-abinit" / "-abinitvx" / "-abinittrunk" of scripts/recall_experiment.py, docs/advanced/mla-key-side.md).
 """
 import runpy
 import sys
@@ -86,6 +91,57 @@ def patch(parts: set[str]):
     def restore():
         cls.__init__, cls.forward, cls._naive = init, forward, naive
     return restore
+
+
+# ModelConfig fields of the scaffold that the ablation's model does not have (it is plain MLA, patched)
+SCAFFOLD_FIELDS = dict(mla_nope_gate=False, mla_nope_gate_frozen=False, mla_v_skip=False, mla_uv_init="",
+                       mla_uv_ramp=False)
+
+
+def ablation_init(cfg, seed: int, ablation: str = "nonope+vx") -> dict[str, torch.Tensor]:
+    """The initial weights of the patched model `ablation` built with torch.manual_seed(seed).
+
+    cfg may be a scaffold config: its scaffold-only options are switched off first, so this is the model
+    `python scripts/mla_recall_ablation.py <ablation> ... --variants mla<D>r<R>` starts from. The global RNG
+    is left as it was, and the patch is undone before returning."""
+    from dataclasses import replace
+    from llm.model import GPT
+    parts = parse(ablation)
+    restore, rng = patch(parts), torch.get_rng_state()
+    try:
+        torch.manual_seed(seed)
+        model = GPT(replace(cfg, **SCAFFOLD_FIELDS))
+    finally:
+        restore()
+        torch.set_rng_state(rng)
+    return {k: v.detach().clone() for k, v in model.state_dict().items()}
+
+
+INIT_PARTS = ("all", "vx", "trunk")
+
+
+def load_ablation_init(model, state: dict[str, torch.Tensor], part: str = "all") -> int:
+    """Copy `ablation_init` weights into a scaffold model in place; `*.wv_x.weight` goes to `*.w_vx.weight`.
+
+    part: "all" (every weight), "vx" (only the value matrices wv_x -> W_vx) or "trunk" (everything but them).
+    Every copied weight must land on a scaffold weight of the same shape; scaffold-only entries (the content
+    gate, alpha) keep their values. Returns the number of tensors copied."""
+    if part not in INIT_PARTS:
+        raise ValueError(f"part must be one of {INIT_PARTS} (got {part!r})")
+    own = model.state_dict()
+    n = 0
+    with torch.no_grad():
+        for k, v in state.items():
+            is_vx = k.endswith(".wv_x.weight")
+            if (part == "vx" and not is_vx) or (part == "trunk" and is_vx):
+                continue
+            dst = k.replace(".wv_x.weight", ".w_vx.weight")
+            if dst not in own or own[dst].shape != v.shape:
+                raise ValueError(f"the scaffold has no weight {dst!r} of shape {tuple(v.shape)} "
+                                 "(does the variant have a value skip, '-vskip<H>d<D>'?)")
+            own[dst].copy_(v)
+            n += 1
+    return n
 
 
 def main(argv=None):

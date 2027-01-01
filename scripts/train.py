@@ -50,6 +50,8 @@ def main():
     ap.add_argument("--mla-q-rank", type=int, default=0, help="low-rank query compression under MLA, e.g. 64 (0 = off)")
     ap.add_argument("--mla-split-kv", action="store_true", help="MLA: separate latents for keys and values (2x cache)")
     ap.add_argument("--mla-nope-gate", action="store_true", help="MLA: learned per-head scale (init 0) on the content logits")
+    ap.add_argument("--mla-nope-gate-frozen", action="store_true",
+                    help="MLA with --mla-nope-gate: keep the gate fixed at 0 (no content logits)")
     ap.add_argument("--mla-v-skip", type=int, nargs=2, default=None, metavar=("HOLD", "DECAY"),
                     help="MLA: value skip from x, alpha = 1 for HOLD steps then linear to 0 over DECAY (training scaffold)")
     ap.add_argument("--mla-uv-zero", action="store_true", help="MLA: initialise W_uv (latent -> values) at 0")
@@ -99,6 +101,7 @@ def main():
     cfg.sliding_window, cfg.global_every = a.sliding_window, a.global_every
     cfg.mla_kv_rank, cfg.mla_rope_dim, cfg.mla_q_rank = a.mla_kv_rank, a.mla_rope_dim, a.mla_q_rank
     cfg.mla_split_kv, cfg.mla_up_std, cfg.mla_nope_gate = a.mla_split_kv, a.mla_up_std, a.mla_nope_gate
+    cfg.mla_nope_gate_frozen = a.mla_nope_gate_frozen
     cfg.mla_v_skip = a.mla_v_skip is not None
     cfg.mla_uv_init, cfg.mla_uv_ramp = ("zero" if a.mla_uv_zero else ""), a.mla_uv_ramp
     cfg.rope_scaling, cfg.rope_factor, cfg.rope_original_context = a.rope_scaling, a.rope_factor, a.rope_original_context
